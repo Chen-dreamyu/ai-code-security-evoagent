@@ -106,6 +106,35 @@ class BatchedServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not used"):
             service.record_feedback(result["task_id"], "accepted", None, "", skill_name="test-quality")
 
+    def test_rejected_findings_and_gate_totals_recalled_across_batches(self):
+        class Client(TwoBatchClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                action = super().complete_json(role, system, user, ledger, max_tokens)
+                if role == "correctness-reliability":
+                    task = json.loads(json.loads(user)["task"])
+                    action["findings"] = [{
+                        "rule_id": "QUALITY-UNFINISHED", "severity": "high",
+                        "path": task["changed_files"][0], "line": 1, "evidence": "abcde",
+                        "title": "Unsupported finding", "explanation": "No strong evidence.",
+                        "fix": "Check the change", "test": "Check the output",
+                    }]
+                return action
+
+        service = self.create_service()
+        service.chat_client = Client()
+        result = service.create_review("org/repo", TWO_FILES)
+        self.assertEqual([], result["report"]["findings"])
+        episodes = service.memory.recall("default", "org/repo", "", task_id=result["task_id"])
+        summary, = [m["metadata"]["summary"] for m in episodes if m["kind"] == "task_summary"]
+        self.assertEqual(["file0.txt", "file1.txt"], [r["path"] for r in summary["rejected_findings"]])
+        self.assertEqual(2, summary["gate_checks"]["rejected"])
+        self.assertEqual(2, summary["gate_checks"]["evidence"]["rejected"])
+        self.assertEqual(0, summary["gate_checks"]["accepted"])
+        rejected = [m for m in episodes if m["kind"] == "finding_rejected"]
+        self.assertEqual(2, len(rejected))
+        self.assertTrue(all("evidence gate" in m["content"] for m in rejected))
+        self.assertFalse(any(m["kind"] == "finding_approved" for m in episodes))
+
     def test_budget_pause_resumes_only_unfinished_and_confirmation_is_idempotent(self):
         service = self.create_service(review_task_token_budget=6200)
         calls = []

@@ -4,8 +4,8 @@ import hashlib
 import json
 from copy import copy
 from threading import Lock
-from types import SimpleNamespace
 
+from .gates import GateResult
 from .harness import ReviewHarness
 from .llm import ModelResponseError
 from .models import ReviewReport, TaskState, TraceEvent
@@ -285,11 +285,16 @@ class BatchReview:
             self.store.transition(task_id, self._event(task, TaskState.REVIEWING, "Merging completed batches"))
             guide = checkpoint(self.store.load_checkpoints(task_id), "review-v2-overview")
             report = self.build_report(task, done, plan, meter, guide=guide)
+            gated = self._gate_result(done, report.findings)
+            # A restart after the last batch checkpoint can skip the whole loop.
+            if done and reviewer is None:
+                reviewer = self.reviewer_factory(BatchStore(self.store, task, 0, saved), snapshot)
             self.store.succeed(task_id, report, self._event(task, TaskState.SUCCESS, "Review completed"))
             if done and reviewer is not None:
-                reviewer._persist_task_memory(task_id, task["tenant_id"], task["repository"], report.findings,
-                                              SimpleNamespace(accepted=report.findings, rejected=[], checks={}),
-                                              report.files_reviewed, report.collaboration)
+                reviewer._persist_task_memory(
+                    task_id, task["tenant_id"], task["repository"], gated,
+                    report.files_reviewed, report.collaboration,
+                )
             return report
         except TaskBudgetPaused as exc:
             if self.store.is_cancelled(task_id):
@@ -366,6 +371,22 @@ class BatchReview:
                 batch["findings"] = len(done[bid].get("findings", []))
         return {"complete": bool(plan) and len(done) == len(batches), "completed": len(done),
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
+
+    @staticmethod
+    def _gate_result(done, published):
+        # Gate counts describe decisions before cross-batch deduplication.
+        checks = {"accepted": 0, "rejected": 0}
+        rejected = []
+        for bid, item in sorted(done.items()):
+            summary = item["summary"]
+            rejected.extend({**r, "batch_id": bid} for r in summary.get("rejected_findings", []))
+            for key, value in summary.get("gates", {}).items():
+                if key in ("accepted", "rejected"):
+                    checks[key] += value
+                elif isinstance(value, dict):
+                    gate = checks.setdefault(key, {**value, "rejected": 0})
+                    gate["rejected"] += value.get("rejected", 0)
+        return GateResult(published, rejected, checks)
 
     @staticmethod
     def _collaboration(done):

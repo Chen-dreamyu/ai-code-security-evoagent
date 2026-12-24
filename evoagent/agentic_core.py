@@ -449,8 +449,8 @@ class AgenticReviewer(Reviewer):
         ledger.trace("evidence-gate", "completed", **gated.checks)
         if getattr(self, "persist_review_memory", True):
             self._persist_task_memory(
-                task_id, tenant_id, repository, findings, gated,
-                parsed.files, collaboration,
+                task_id, tenant_id, repository, gated, parsed.files, collaboration,
+                full_findings=findings,
             )
         execution = ledger.summary()
         context_management = self.context_manager.summary(task_id)
@@ -940,18 +940,24 @@ class AgenticReviewer(Reviewer):
 
     # 归档通过和被拒的问题及任务摘要，保留门禁决策供未来检索。
     def _persist_task_memory(
-        self, task_id, tenant_id, repository, findings, gated, files, collaboration,
+        self, task_id, tenant_id, repository, gated, files, collaboration, *, full_findings=None,
     ):
         """Turn verified decisions into reusable episodes and clear Working Memory."""
         if self.memory_manager is None:
             return
         try:
-            for finding in findings:
+            # Batch checkpoints retain full published findings and compact rejection records.
+            for finding in (gated.accepted if full_findings is None else full_findings):
                 gate = getattr(finding, "gate", {}) or {}
                 self.memory_manager.remember_finding(
                     tenant_id, repository, task_id, finding.to_dict(),
                     bool(gate.get("passed")), gate.get("reasons") or (),
                 )
+            if full_findings is None:
+                for rejected in gated.rejected:
+                    self.memory_manager.remember_finding(
+                        tenant_id, repository, task_id, rejected, False, rejected["reasons"],
+                    )
             accepted = [
                 {
                     "rule_id": item.rule_id, "path": item.path, "line": item.line,
