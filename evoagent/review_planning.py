@@ -89,3 +89,31 @@ class ReviewPlan:
 
     def to_dict(self):
         return {"version": 1, "batches": self.batches, "metadata": self.metadata}
+
+
+class BudgetAllocator:
+    """Soft output targets. Only the task meter can authorize an actual reservation."""
+    def __init__(self, batches, done):
+        pending = [b for b in batches if b["id"] not in done]
+        self.forecast = sum(b.get("estimated_tokens", 0) for b in pending)
+        self.weight = sum(self._weight(b) for b in pending)
+
+    @staticmethod
+    def _weight(batch):
+        return batch.get("estimated_tokens", 0) * (1 + RANK.get(batch.get("risk"), 1))
+
+    def finish(self, batch):
+        self.forecast -= batch.get("estimated_tokens", 0)
+        self.weight -= self._weight(batch)
+
+    def allocate(self, batch, remaining):
+        if not self.weight:
+            return {}  # Legacy review plan.
+        target = max(0, remaining) * self._weight(batch) // self.weight
+        cap = 2000
+        if remaining < self.forecast and batch["risk"] != "high":
+            # Keep enough space for a structured answer. Never trim the Diff or drop a batch.
+            floor = 512 if batch["risk"] == "low" else 1024
+            cap = min(cap, max(floor, 2000 * target // batch["estimated_tokens"]))
+        return {"batch_id": batch["id"], "pending_estimate": self.forecast,
+                "target_tokens": target, "first_output_cap": cap}

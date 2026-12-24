@@ -10,7 +10,7 @@ from .harness import ReviewHarness
 from .llm import ModelResponseError
 from .models import ReviewReport, TaskState, TraceEvent
 from .review_batches import parse_batch, plan_batches, token_bound
-from .review_planning import ReviewPlan
+from .review_planning import BudgetAllocator, ReviewPlan
 from .runtime import RuntimeBudgetExceeded, RuntimeCancelled
 from .store import utc_now
 from .telemetry import ExecutionLedger
@@ -78,6 +78,7 @@ class MeteredClient:
         self.persist = persist
         self.cancelled = cancelled
         self.lock = Lock()
+        self.allocation = {}
 
     def complete_role(self, role, system, user, ledger, output_cap, role_remaining, allow_tools):
         with self.lock:
@@ -102,6 +103,8 @@ class MeteredClient:
                 output = min(output_cap, capacity - estimated, spendable - estimated)
                 if attempt == 0 and output >= 256:
                     output = min(output, max(256, output_cap // 2))
+                    if self.allocation:
+                        output = min(output, self.allocation["first_output_cap"])
                 reserved = estimated + output
                 self.meter["charged_tokens"] += reserved
                 self.meter["reserved_tokens"] = reserved
@@ -255,6 +258,7 @@ class BatchReview:
                     self._save(task_id, "review-v2-overview", guidance)
                 overview["lead_focus"] = guidance["review_focus"]
             index = 0
+            allocator = BudgetAllocator(plan["batches"], done)
             while index < len(plan["batches"]):
                 batch = plan["batches"][index]
                 current = batch["id"]
@@ -268,6 +272,10 @@ class BatchReview:
                 reviewer = self.reviewer_factory(scope, snapshot)
                 configure_client(reviewer, {**overview, "batch_id": current,
                                            "structural_signals": batch.get("structural_signals", [])})
+                allocation = allocator.allocate(batch, budget - meter["charged_tokens"])
+                reviewer.client.allocation = allocation
+                if allocation:
+                    meter["allocation"] = allocation
                 batch_key = f"{task_id}:{current}"
                 parsed = parse_batch(batch["diff"])
                 try:
@@ -278,15 +286,17 @@ class BatchReview:
                     if not self._split_batch(plan, index):
                         raise
                     overview["text_batches"] = len(plan["batches"])
+                    allocator = BudgetAllocator(plan["batches"], done)
                     self._save(task_id, PLAN, plan)
                     self.store.transition(task_id, self._event(
                         task, TaskState.EXECUTING, f"Split batch {current} to fit the request budget",
                     ))
                     continue
                 result = {"findings": [finding.to_dict() for finding in findings],
-                          "summary": reviewer.collaboration_summary(batch_key)}
+                          "summary": reviewer.collaboration_summary(batch_key), "allocation": allocation}
                 self._save(task_id, RESULT + str(current), result)
                 done[current] = result
+                allocator.finish(batch)
                 index += 1
             if self.store.is_cancelled(task_id):
                 raise RuntimeCancelled("Review cancelled")
@@ -382,6 +392,8 @@ class BatchReview:
                                if bid == current.get("id") else "pending")
             if bid in done:
                 batch["findings"] = len(done[bid].get("findings", []))
+                if done[bid].get("allocation"):
+                    batch["allocation"] = done[bid]["allocation"]
         return {"complete": bool(plan) and len(done) == len(batches), "completed": len(done),
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
 

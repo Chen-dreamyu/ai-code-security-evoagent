@@ -1,7 +1,7 @@
 import unittest
 
 from evoagent.review_batches import plan_batches
-from evoagent.review_planning import RiskAnalyzer, ReviewPlan
+from evoagent.review_planning import BudgetAllocator, RiskAnalyzer, ReviewPlan
 
 
 def change(path, before, after):
@@ -9,6 +9,22 @@ def change(path, before, after):
 
 
 class ReviewPlanningTests(unittest.TestCase):
+    def test_budget_weights_roll_forward_and_resumed_work_is_excluded(self):
+        high, low = [
+            {"id": i, "risk": risk, "estimated_tokens": 5000, "estimated_calls": 1}
+            for i, risk in enumerate(("high", "low"), 1)
+        ]
+        allocator = BudgetAllocator([high, low], {})
+        self.assertGreater(allocator.allocate(high, 6000)["target_tokens"],
+                           allocator.allocate(low, 6000)["target_tokens"])
+        self.assertEqual(2000, allocator.allocate(high, 6000)["first_output_cap"])
+        self.assertLess(allocator.allocate(low, 6000)["first_output_cap"], 2000)
+        allocator.finish(high)
+        resumed = BudgetAllocator([high, low], {1: {}})
+        self.assertEqual(resumed.allocate(low, 5300), allocator.allocate(low, 5300))
+        self.assertEqual(5300, allocator.allocate(low, 5300)["target_tokens"])
+        self.assertEqual(2000, allocator.allocate(low, 5300)["first_output_cap"])
+
     def test_plan_records_strategy_and_preserves_explicit_role_choices(self):
         roles = ["lead", "security", "correctness-reliability", "critic"]
         docs = change("docs/help.md", "Hello", "Welcome")

@@ -225,6 +225,23 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual(7000, final["total_tokens"])
         self.assertEqual(7000, final["budget"]["charged_tokens"])
 
+    def test_pressure_reduces_first_output_without_omitting_work(self):
+        limits = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                if role == "security":
+                    limits.append(max_tokens)
+                return super().complete_json(role, system, user, ledger, max_tokens)
+
+        service = self.create_service(review_task_token_budget=15000)
+        service.chat_client = Client()
+        result = service.create_review("org/repo", TWO_FILES)
+        batches = result["report"]["execution"]["coverage"]["batches"]
+        self.assertEqual(2, len(batches))
+        self.assertLess(limits[0], limits[1])
+        self.assertEqual(limits, [b["allocation"]["first_output_cap"] for b in batches])
+
     def test_unreported_usage_only_consumes_reserved_budget(self):
         class Client(FakeAgenticClient):
             def complete_json(self, role, system, user, ledger=None, max_tokens=None):
