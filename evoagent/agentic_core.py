@@ -1185,7 +1185,7 @@ class AgenticReviewer(Reviewer):
 
         failure = None
         lossless = getattr(self.client, "lossless", False)
-        with ThreadPoolExecutor(max_workers=1 if lossless else max(1, len(pending))) as pool:
+        with ThreadPoolExecutor(max_workers=min(2, len(pending)) if lossless else len(pending)) as pool:
             futures = {pool.submit(run, item): item for item in pending}
             for future in as_completed(futures):
                 assignment = futures[future]
@@ -1363,7 +1363,8 @@ class AgenticReviewer(Reviewer):
         findings = self._restore_findings(session["scanner_findings"])
         if session.get("probe"):
             findings.extend(self._restore_findings(session["probe"]["findings"]))
-        for result in session["worker_results"].values():
+        for key in sorted(session["worker_results"]):
+            result = session["worker_results"][key]
             findings.extend(self._restore_findings(result.get("findings") or []))
         return self._merge(findings)
 

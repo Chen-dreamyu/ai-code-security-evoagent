@@ -3,7 +3,7 @@
 import hashlib
 import json
 from copy import copy
-from threading import Lock
+from threading import Condition
 
 from .gates import GateResult
 from .harness import ReviewHarness
@@ -77,83 +77,95 @@ class MeteredClient:
         self.limit = limit
         self.persist = persist
         self.cancelled = cancelled
-        self.lock = Lock()
+        self.lock = Condition()
         self.allocation = {}
         self.review_policy = {}
 
-    def complete_role(self, role, system, user, ledger, output_cap, role_remaining, allow_tools):
+    def _reserve(self, role, prompt, user, output_cap, remaining, attempt, previous_error):
         with self.lock:
-            correction = ""
-            before = 0
-            error = None
-            for attempt in range(2):
+            capacity = min(remaining, self.context.context_window_tokens - 64)
+            while True:
                 if self.cancelled():
                     raise RuntimeCancelled("Review cancelled")
-                # Account for both messages, framing and their final JSON escaping.
-                prompt = system + correction
                 spendable = self.limit - self.meter["charged_tokens"]
-                capacity = min(role_remaining - before, self.context.context_window_tokens - 64)
-                user, estimated = self._fit_auxiliary(prompt, user, min(capacity, spendable))
+                fitted, estimated = self._fit_auxiliary(prompt, user, min(capacity, spendable))
                 if estimated > self.context.input_token_budget or estimated + 128 > capacity:
                     raise BatchInputTooLarge(f"{role} request exceeds its configured input/role budget")
+                output = min(output_cap, capacity - estimated)
+                if attempt == 0:
+                    output = min(output, max(256, output_cap // 2), self.allocation.get("first_output_cap", 2000))
+                # A sibling may return unused tokens. Wait without holding the accounting lock.
+                if self.meter["reserved_tokens"] and spendable < estimated + output:
+                    self.lock.wait(timeout=0.5)
+                    continue
                 if estimated + 128 > spendable:
-                    if error is not None:
-                        # Preserve the retryable protocol error and let the runner pause.
-                        raise TaskBudgetPaused(f"Additional tokens required to retry {role}") from error
+                    if previous_error:
+                        raise TaskBudgetPaused(f"Additional tokens required to retry {role}") from previous_error
                     raise TaskBudgetPaused(f"Additional tokens required before calling {role}")
-                output = min(output_cap, capacity - estimated, spendable - estimated)
-                if attempt == 0 and output >= 256:
-                    output = min(output, max(256, output_cap // 2))
-                    if self.allocation:
-                        output = min(output, self.allocation["first_output_cap"])
+                output = min(output, spendable - estimated)
                 reserved = estimated + output
-                self.meter["charged_tokens"] += reserved
-                self.meter["reserved_tokens"] = reserved
-                self.persist(self.meter)
-                start_calls = len(ledger.model_calls)
-                action = None
-                error = None
-                try:
-                    action = self.client.complete_json(role, prompt, user, ledger, max_tokens=output)
-                    kind = str(action.get("action", "")).strip().lower() if isinstance(action, dict) else ""
-                    if kind not in ({"tool", "final"} if allow_tools else {"final"}):
-                        raise ModelResponseError(role, "invalid_action")
-                    if kind == "tool" and not isinstance(action.get("tool"), str):
-                        raise ModelResponseError(role, "invalid_tool_action")
-                    if kind == "final":
-                        phase = json.loads(json.loads(user)["task"]).get("phase")
-                        required = {
-                            "delegate": "delegations", "assess-workers": "revision_requests",
-                            "finalize": "accepted_finding_indices", "overview": "review_focus",
-                        }.get(phase)
-                        if role != "lead":
-                            required = "decisions" if role == "critic" else "findings"
-                        if required and not isinstance(action.get(required), list):
-                            raise ModelResponseError(role, "invalid_action_payload")
-                except ModelResponseError as exc:
-                    error = exc
-                finally:
-                    calls = ledger.model_calls[start_calls:]
-                    actual = sum(call.input_tokens + call.output_tokens for call in calls)
-                    charged = actual or reserved
-                    self.meter["charged_tokens"] += charged - reserved
-                    self.meter["reported_tokens"] += actual
-                    # Settle usage together with the reservation, even before a role checkpoint.
-                    # Old meters without a breakdown keep using the available execution logs.
-                    if "input_tokens" in self.meter:
-                        self.meter["input_tokens"] += sum(c.input_tokens for c in calls)
-                        self.meter["output_tokens"] += sum(c.output_tokens for c in calls)
-                        self.meter["cost_usd"] = round(self.meter["cost_usd"] + sum(c.cost_usd for c in calls), 8)
-                        self.meter["failed_model_calls"] += sum(not c.ok for c in calls)
-                    self.meter["reserved_tokens"] = 0
-                    self.meter["calls"] += 1
-                    self.persist(self.meter)
-                    before += charged
-                if error is None:
-                    return action
+                updated = dict(self.meter)
+                updated["charged_tokens"] += reserved
+                updated["reserved_tokens"] += reserved
+                updated["pending_calls"] = updated.get("pending_calls", 0) + 1
+                self.persist(updated)
+                self.meter.update(updated)
+                return fitted, output, reserved
+
+    def _settle(self, reserved, calls):
+        actual = sum(c.input_tokens + c.output_tokens for c in calls)
+        charged = actual or reserved
+        with self.lock:
+            self.meter["charged_tokens"] += charged - reserved
+            self.meter["reported_tokens"] += actual
+            if "input_tokens" in self.meter:
+                self.meter["input_tokens"] += sum(c.input_tokens for c in calls)
+                self.meter["output_tokens"] += sum(c.output_tokens for c in calls)
+                self.meter["cost_usd"] = round(self.meter["cost_usd"] + sum(c.cost_usd for c in calls), 8)
+                self.meter["failed_model_calls"] += sum(not c.ok for c in calls)
+            self.meter["reserved_tokens"] -= reserved
+            self.meter["pending_calls"] -= 1
+            self.meter["calls"] += 1
+            self.lock.notify_all()
+            self.persist(self.meter)
+        return charged
+
+    def complete_role(self, role, system, user, ledger, output_cap, role_remaining, allow_tools):
+        correction = ""
+        error = None
+        for attempt in range(2):
+            prompt = system + correction
+            fitted, output, reserved = self._reserve(
+                role, prompt, user, output_cap, role_remaining, attempt, error,
+            )
+            # A shared list slice can include a sibling's concurrent response.
+            receipt = ExecutionLedger(ledger.mode, ledger.input_cost_per_million, ledger.output_cost_per_million)
+            try:
+                action = self.client.complete_json(role, prompt, fitted, receipt, max_tokens=output)
+                kind = str(action.get("action", "")).strip().lower() if isinstance(action, dict) else ""
+                if kind not in ({"tool", "final"} if allow_tools else {"final"}):
+                    raise ModelResponseError(role, "invalid_action")
+                if kind == "tool" and not isinstance(action.get("tool"), str):
+                    raise ModelResponseError(role, "invalid_tool_action")
+                if kind == "final":
+                    phase = json.loads(json.loads(fitted)["task"]).get("phase")
+                    required = {
+                        "delegate": "delegations", "assess-workers": "revision_requests",
+                        "finalize": "accepted_finding_indices", "overview": "review_focus",
+                    }.get(phase)
+                    if role != "lead":
+                        required = "decisions" if role == "critic" else "findings"
+                    if required and not isinstance(action.get(required), list):
+                        raise ModelResponseError(role, "invalid_action_payload")
+                return action
+            except ModelResponseError as exc:
+                error = exc
                 ledger.trace(role, "model_response_rejected", code=error.code, attempt=attempt + 1)
                 correction = "\nReturn the required complete JSON object with the action and its phase-specific fields."
-            raise error
+            finally:
+                ledger.merge_model_calls(receipt)
+                role_remaining -= self._settle(reserved, receipt.model_calls)
+        raise error
 
     @staticmethod
     def _fit_auxiliary(prompt, user, capacity):
@@ -203,7 +215,8 @@ class BatchReview:
         if meter["reserved_tokens"]:
             # An interrupted provider request may have been billed before the worker died.
             meter["reserved_tokens"] = 0
-            meter["calls"] += 1
+            meter["calls"] += meter.get("pending_calls", 1)
+            meter["pending_calls"] = 0
             self._save(task_id, METER, meter)
         done = self._completed(saved)
         current = None

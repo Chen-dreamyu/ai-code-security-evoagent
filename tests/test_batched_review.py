@@ -5,6 +5,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
 from evoagent.batch_review import BatchReview, ReviewConflict
@@ -250,6 +251,66 @@ class BatchedServiceTests(unittest.TestCase):
         forced = service.create_review("org/repo", diff, enabled_skills=["code-quality"])
         self.assertEqual("multi", forced["report"]["collaboration"]["strategy"])
         self.assertIn("lead", forced["report"]["collaboration"]["roles"])
+
+    def test_parallel_workers_overlap_and_settle_independent_usage(self):
+        rendezvous = Barrier(2, timeout=3)
+        reservations = []
+        service = self.create_service()
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                if role in ("security", "correctness-reliability"):
+                    rendezvous.wait()
+                    reservations.append(json.loads(json.loads(user)["task"])["change_overview"]["batch_id"])
+                    rendezvous.wait()
+                amount = {"security": 700, "correctness-reliability": 400}.get(role, 100)
+                ledger.record_model(role, self.provider, self.model, {"input_tokens": amount}, 1)
+                return super().complete_json(role, system, user, None, max_tokens)
+
+        service.chat_client = Client()
+        result = service.create_review("org/repo", DIFF)
+        usage = result["report"]["execution"]
+        self.assertEqual([1, 1], reservations)
+        self.assertEqual(1200, usage["total_tokens"])
+        self.assertEqual(1200, usage["budget"]["charged_tokens"])
+        self.assertEqual(0, usage["budget"]["reserved_tokens"])
+        self.assertEqual(0, usage["budget"]["pending_calls"])
+        self.assertEqual(3, len(usage["model_call_log"]))
+
+    def test_failed_parallel_worker_settles_without_losing_completed_sibling(self):
+        service = self.create_service()
+        rendezvous = Barrier(2, timeout=3)
+        calls = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                calls.append(role)
+                if role in ("security", "correctness-reliability") and calls.count(role) == 1:
+                    rendezvous.wait()
+                    if role == "security":
+                        ledger.record_model(role, self.provider, self.model, {}, 1, False, "offline")
+                        raise RuntimeError("offline")
+                return super().complete_json(role, system, user, ledger, max_tokens)
+
+        service.chat_client = Client()
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            service.create_review("org/repo", DIFF, pull_request=72)
+        task_id = service.store.list_tasks(tenant_id="default")[0]["id"]
+        detail = service.batch_review.details(service.store.get(task_id), True)
+        self.assertEqual(0, detail["budget"]["pending_calls"])
+        self.assertEqual(0, detail["budget"]["reserved_tokens"])
+        self.assertEqual(1, detail["budget"]["failed_model_calls"])
+        self.assertGreater(detail["budget"]["charged_tokens"], detail["budget"]["reported_tokens"])
+        service.resume_task(task_id, "default")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            task = service.store.get(task_id)
+            if task["state"] in {"FAILED", "SUCCESS"}:
+                break
+            time.sleep(.03)
+        self.assertEqual("SUCCESS", task["state"])
+        self.assertEqual(1, calls.count("correctness-reliability"))
+        self.assertEqual(2, calls.count("security"))
 
     def test_pressure_reduces_first_output_without_omitting_work(self):
         limits = []

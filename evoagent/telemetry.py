@@ -57,6 +57,11 @@ class ExecutionLedger:
             8,
         )
 
+    def merge_model_calls(self, receipt: "ExecutionLedger") -> None:
+        """Append a completed, request-local receipt exactly once."""
+        with self._lock:
+            self.model_calls.extend(receipt.model_calls)
+
     # 记录一次模型请求的 Token、耗时、状态和估算费用。
     def record_model(
         self, role: str, provider: str, model: str, usage: Dict[str, Any],
