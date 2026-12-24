@@ -135,6 +135,61 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertTrue(all("evidence gate" in m["content"] for m in rejected))
         self.assertFalse(any(m["kind"] == "finding_approved" for m in episodes))
 
+    def test_partial_report_counts_unfinished_batch_once_even_after_resume(self):
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                ledger.record_model(role, self.provider, self.model,
+                                    {"input_tokens": 900, "output_tokens": 100, "cost": 0.01}, 1)
+                return super().complete_json(role, system, user, None, max_tokens)
+
+        service = self.create_service(review_task_token_budget=12900)
+        service.chat_client = Client()
+        result = service.create_review("org/repo", TWO_FILES)
+        task_id = result["task_id"]
+        paused = service.batch_review.details(service.store.get(task_id), True)
+        self.assertEqual("PAUSED_BUDGET", paused["state"])
+        self.assertEqual(1, paused["coverage"]["completed"])
+        usage = paused["partial_report"]["execution"]
+        calls = paused["budget"]["calls"]
+        self.assertGreater(calls, 6)  # overview + first batch + part of the second
+        self.assertEqual(calls, usage["llm_calls"])
+        self.assertEqual(calls, len(usage["model_call_log"]))
+        self.assertEqual(calls * 900, usage["input_tokens"])
+        self.assertEqual(calls * 100, usage["output_tokens"])
+        self.assertEqual(calls * 1000, usage["total_tokens"])
+        self.assertAlmostEqual(calls * 0.01, usage["cost_usd"])
+        self.assertEqual(6, usage["completed_scope"]["llm_calls"])
+        self.assertEqual("unknown", paused["partial_report"]["risk"])
+
+        service.resume_task(task_id, "default", 64000)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            task = service.store.get(task_id)
+            if task["state"] in {"FAILED", "SUCCESS"}:
+                break
+            time.sleep(.03)
+        self.assertEqual("SUCCESS", task["state"])
+        final = task["report"]["execution"]
+        self.assertEqual(11, final["llm_calls"])
+        self.assertEqual(11, len(final["model_call_log"]))
+        self.assertEqual(11000, final["total_tokens"])
+        self.assertEqual(11000, final["budget"]["charged_tokens"])
+
+    def test_unreported_usage_only_consumes_reserved_budget(self):
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                ledger.record_model(role, self.provider, self.model, {}, 1)
+                return super().complete_json(role, system, user, None, max_tokens)
+
+        service = self.create_service()
+        service.chat_client = Client()
+        result = service.create_review("org/repo", DIFF)
+        execution = result["report"]["execution"]
+        self.assertGreater(execution["budget"]["charged_tokens"], 0)
+        self.assertEqual(0, execution["total_tokens"])
+        self.assertEqual(0, execution["unlogged_calls"])
+        self.assertEqual(5, execution["llm_calls"])
+
     def test_budget_pause_resumes_only_unfinished_and_confirmation_is_idempotent(self):
         service = self.create_service(review_task_token_budget=6200)
         calls = []

@@ -133,6 +133,13 @@ class MeteredClient:
                     charged = actual or reserved
                     self.meter["charged_tokens"] += charged - reserved
                     self.meter["reported_tokens"] += actual
+                    # Settle usage together with the reservation, even before a role checkpoint.
+                    # Old meters without a breakdown keep using the available execution logs.
+                    if "input_tokens" in self.meter:
+                        self.meter["input_tokens"] += sum(c.input_tokens for c in calls)
+                        self.meter["output_tokens"] += sum(c.output_tokens for c in calls)
+                        self.meter["cost_usd"] = round(self.meter["cost_usd"] + sum(c.cost_usd for c in calls), 8)
+                        self.meter["failed_model_calls"] += sum(not c.ok for c in calls)
                     self.meter["reserved_tokens"] = 0
                     self.meter["calls"] += 1
                     self.persist(self.meter)
@@ -186,6 +193,7 @@ class BatchReview:
         plan = checkpoint(saved, PLAN)
         meter = checkpoint(saved, METER) or {
             "charged_tokens": 0, "reported_tokens": 0, "reserved_tokens": 0, "calls": 0,
+            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "failed_model_calls": 0,
         }
         if meter["reserved_tokens"]:
             # An interrupted provider request may have been billed before the worker died.
@@ -283,8 +291,8 @@ class BatchReview:
             if self.store.is_cancelled(task_id):
                 raise RuntimeCancelled("Review cancelled")
             self.store.transition(task_id, self._event(task, TaskState.REVIEWING, "Merging completed batches"))
-            guide = checkpoint(self.store.load_checkpoints(task_id), "review-v2-overview")
-            report = self.build_report(task, done, plan, meter, guide=guide)
+            saved = self.store.load_checkpoints(task_id)
+            report = self.build_report(task, done, plan, meter, checkpoint(saved, "review-v2-overview"), saved)
             gated = self._gate_result(done, report.findings)
             # A restart after the last batch checkpoint can skip the whole loop.
             if done and reviewer is None:
@@ -417,7 +425,35 @@ class BatchReview:
         return summary
 
     @staticmethod
-    def build_report(task, done, plan, meter, guide=None):
+    def _execution(summaries, guide, done, saved, meter):
+        runs = [item.get("execution", {}) for item in summaries]
+        if guide:
+            runs.append(guide.get("execution", {}))
+        fields = ("llm_calls", "tool_calls", "total_tokens", "cost_usd", "input_tokens",
+                  "output_tokens", "duration_ms", "failed_model_calls", "failed_tool_calls")
+        completed = {key: sum(run.get(key, 0) for run in runs) for key in fields}
+        # Session ledgers are cumulative. A completed batch already includes its session.
+        for name in saved:
+            if name.startswith("review-v2-batch-") and name.endswith(":agentic-lead-session"):
+                bid = name.split(":", 1)[0].removeprefix("review-v2-batch-")
+                if bid.isdigit() and int(bid) not in done:
+                    runs.append(checkpoint(saved, name).get("execution", {}))
+        execution = {key: sum(run.get(key, 0) for run in runs) for key in fields}
+        for key in ("model_call_log", "tool_call_log"):
+            execution[key] = [row for run in runs for row in run.get(key, [])]
+        execution["completed_scope"] = completed
+        execution["budget"] = dict(meter)
+        # A missing provider receipt can be charged conservatively without being reported usage.
+        execution["llm_calls"] = meter.get("calls", execution["llm_calls"])
+        execution["total_tokens"] = meter.get("reported_tokens", execution["total_tokens"])
+        for key in ("input_tokens", "output_tokens", "cost_usd", "failed_model_calls"):
+            if key in meter:
+                execution[key] = meter[key]
+        execution["unlogged_calls"] = max(0, execution["llm_calls"] - len(execution["model_call_log"]))
+        return execution
+
+    @staticmethod
+    def build_report(task, done, plan, meter, guide=None, saved=None):
         from .agentic_core import AgenticReviewer
 
         summaries = [done[bid]["summary"] for bid in sorted(done)]
@@ -432,14 +468,8 @@ class BatchReview:
         summary = f"Reviewed {coverage['completed']}/{coverage['total']} text batches. Found {len(findings)} actionable issue(s)."
         first = summaries[0] if summaries else {}
         guide = guide or {}
-        runs = summaries + ([guide] if guide else [])
-        execution = {}
-        for key in ("llm_calls", "tool_calls", "total_tokens", "cost_usd", "input_tokens",
-                    "output_tokens", "duration_ms", "failed_model_calls", "failed_tool_calls"):
-            execution[key] = sum(item.get("execution", {}).get(key, 0) for item in runs)
-        for key in ("model_call_log", "tool_call_log"):
-            execution[key] = [row for item in runs for row in item.get("execution", {}).get(key, [])]
-        execution.update({"coverage": coverage, "budget": dict(meter)})
+        execution = BatchReview._execution(summaries, guide, done, saved or {}, meter)
+        execution["coverage"] = coverage
         collaboration = BatchReview._collaboration(done)
         if guide:
             collaboration["lead_focus"] = guide["review_focus"]
@@ -474,5 +504,5 @@ class BatchReview:
             task["report_revision"] = report_revision(task["report"])
         elif plan:
             task["partial_report"] = self.build_report(task, done, plan, meter,
-                                                      checkpoint(saved, "review-v2-overview")).to_dict()
+                                                      checkpoint(saved, "review-v2-overview"), saved).to_dict()
         return task
