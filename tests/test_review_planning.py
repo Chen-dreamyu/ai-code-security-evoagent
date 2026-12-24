@@ -1,7 +1,7 @@
 import unittest
 
 from evoagent.review_batches import plan_batches
-from evoagent.review_planning import RiskAnalyzer
+from evoagent.review_planning import RiskAnalyzer, ReviewPlan
 
 
 def change(path, before, after):
@@ -9,6 +9,23 @@ def change(path, before, after):
 
 
 class ReviewPlanningTests(unittest.TestCase):
+    def test_plan_records_strategy_and_preserves_explicit_role_choices(self):
+        roles = ["lead", "security", "correctness-reliability", "critic"]
+        docs = change("docs/help.md", "Hello", "Welcome")
+        for options in ({}, {"enabled_skills": ["security-review"]}, {"enabled_agents": roles}):
+            plan = ReviewPlan.create(docs, 1600, roles, options).to_dict()
+            item, = plan["batches"]
+            self.assertEqual("multi" if options else "single", item["strategy"])
+            self.assertEqual(3 if options else 1, item["estimated_calls"])
+            self.assertGreater(item["estimated_tokens"], 0)
+            self.assertEqual(1, plan["version"])
+
+    def test_plan_handles_metadata_without_model_calls(self):
+        plan = ReviewPlan.create("diff --git a/a b/a\nBinary files a/a and b/a differ\n",
+                                 1600, ["lead", "security"], {}).to_dict()
+        self.assertEqual([], plan["batches"])
+        self.assertEqual("binary", plan["metadata"][0]["kind"])
+
     def test_classify_removed_lines_paths_and_plain_docs(self):
         for path, before, after, expected in [
             ("docs/intro.md", "old", "Welcome.", "low"),

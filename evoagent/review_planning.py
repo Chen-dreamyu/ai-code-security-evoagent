@@ -1,9 +1,10 @@
 """Local review planning. Risk signals select depth, never assert a defect."""
 import re
 from collections import defaultdict
+from dataclasses import dataclass
 
 from .context_manager import RISK_SIGNALS
-from .review_batches import parse_changes
+from .review_batches import parse_changes, plan_batches, token_bound
 
 
 RANK = {"low": 0, "normal": 1, "high": 2}
@@ -53,3 +54,38 @@ class RiskAnalyzer:
             batch["risk_signals"] = sorted({s for item in items for s in item["risk_signals"]})
         # Stable within a risk tier, including any existing structural prioritization.
         batches.sort(key=lambda batch: -RANK[batch["risk"]])
+
+
+@dataclass
+class ReviewPlan:
+    """A versioned, serializable plan. Existing in-flight plans keep their original batches."""
+    batches: list
+    metadata: list
+
+    @classmethod
+    def create(cls, diff, limit, roles, options):
+        batches, metadata = plan_batches(diff, limit, options.get("repository_root", ""))
+        RiskAnalyzer.prioritize(diff, batches)
+        default_roles = {"lead", "security", "correctness-reliability", "critic"}
+        automatic = (not options.get("enabled_agents") and not options.get("enabled_skills")
+                     and set(roles) == default_roles)
+        workers = [r for r in ("security", "correctness-reliability") if r in roles]
+        for batch in batches:
+            single = automatic and batch["risk"] == "low"
+            batch["strategy"] = "single" if single else "multi"
+            batch["workers"] = ["correctness-reliability"] if single else workers
+            # Common-case forecast based on offline prompt overhead. High-risk estimates
+            # include assessment and one voting group. Tools/retries can add calls.
+            calls = 1 if single else 1 + len(workers)
+            if batch["risk"] == "high":
+                calls += 2 + int("critic" in roles)
+            batch["estimated_calls"] = calls
+            cls.estimate_tokens(batch)
+        return cls(batches, metadata)
+
+    @staticmethod
+    def estimate_tokens(batch):
+        batch["estimated_tokens"] = batch["estimated_calls"] * (3000 + token_bound(batch["diff"]))
+
+    def to_dict(self):
+        return {"version": 1, "batches": self.batches, "metadata": self.metadata}
