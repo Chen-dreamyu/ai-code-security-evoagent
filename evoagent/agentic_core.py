@@ -584,6 +584,28 @@ class AgenticReviewer(Reviewer):
             self._save_lead_session(task_id, session, ledger)
         rule_findings = self._restore_findings(session["scanner_findings"])
 
+        policy = getattr(self.client, "review_policy", {})
+        if not session["delegations"] and policy.get("strategy") == "single" and not session.get("probe"):
+            if not rule_findings:
+                # Use the ordinary Worker loop and its durable result, even for the fast path.
+                assignments = self._normalize_delegations([], policy["workers"], parsed.files)
+                probe = assignments[0]
+                probe["objective"] = "Check this documentation edit for unsafe instructions or incorrect guidance."
+                self._run_pending_assignments(
+                    task_id, session, diff, parsed, suite, ledger, assignments, revision_round=0,
+                    memory_context=memory_context, available_skills=available_skills,
+                    max_steps=1, allow_tools=False,
+                )
+                result = session["worker_results"][probe["assignment_id"]]
+                if not result["findings"]:
+                    session.update(delegations=assignments, risk_level="low", strategy="single")
+                else:
+                    # Preserve preliminary evidence separately from any new Lead assignment IDs.
+                    session["probe"] = session["worker_results"].pop(probe["assignment_id"])
+            if not session["delegations"]:
+                session["strategy"] = "escalated"
+            self._save_lead_session(task_id, session, ledger)
+
         if not session["delegations"]:
             decision = self._run_lead(
                 "delegate", {
@@ -598,6 +620,7 @@ class AgenticReviewer(Reviewer):
                     ],
                     "requested_agent_skills": requested_skills,
                     "scanner_findings": session["scanner_findings"],
+                    **({"preliminary_findings": session["probe"]["findings"]} if session.get("probe") else {}),
                     "recalled_memory": memory_context,
                 }, suite, ledger, task_id, max_steps=1, allow_tools=False,
             )
@@ -624,6 +647,9 @@ class AgenticReviewer(Reviewer):
             session["risk_level"] = self._normalize_risk_level(
                 decision.get("risk_level")
             )
+            if policy and (policy.get("risk") == "high" or session.get("strategy") == "escalated"
+                           or any(f.severity in {Severity.HIGH, Severity.CRITICAL} for f in rule_findings)):
+                session["risk_level"] = "high"
             session["phase"] = "delegated"
             for assignment in session["delegations"]:
                 ledger.trace(
@@ -638,6 +664,8 @@ class AgenticReviewer(Reviewer):
         # 分批审查仅在存在候选时调用 Critic 和 Lead 终审。
         # 高风险任务才开放 Worker/Critic 多步取证，并增加一次 Lead 检查和最多一轮返工。
         high_risk = risk_level == "high"
+        if high_risk and getattr(self.client, "allocation", None):
+            self.client.allocation["first_output_cap"] = 2000
         self._run_pending_assignments(
             task_id, session, diff, parsed, suite, ledger,
             session["delegations"], revision_round=0,
@@ -791,6 +819,8 @@ class AgenticReviewer(Reviewer):
         ]
         collaboration = {
             "protocol": "lead-workers",
+            "strategy": session.get("strategy", "multi"),
+            "planned_risk": policy.get("risk"),
             "roles": roles,
             "risk_level": risk_level,
             "revision_rounds": int(session.get("revision_rounds", 0)),
@@ -1331,6 +1361,8 @@ class AgenticReviewer(Reviewer):
     # 汇集扫描结果与 Worker 输出，形成当前会话的候选问题列表。
     def _session_candidates(self, session):
         findings = self._restore_findings(session["scanner_findings"])
+        if session.get("probe"):
+            findings.extend(self._restore_findings(session["probe"]["findings"]))
         for result in session["worker_results"].values():
             findings.extend(self._restore_findings(result.get("findings") or []))
         return self._merge(findings)

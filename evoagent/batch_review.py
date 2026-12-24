@@ -79,6 +79,7 @@ class MeteredClient:
         self.cancelled = cancelled
         self.lock = Lock()
         self.allocation = {}
+        self.review_policy = {}
 
     def complete_role(self, role, system, user, ledger, output_cap, role_remaining, allow_tools):
         with self.lock:
@@ -274,6 +275,9 @@ class BatchReview:
                                            "structural_signals": batch.get("structural_signals", [])})
                 allocation = allocator.allocate(batch, budget - meter["charged_tokens"])
                 reviewer.client.allocation = allocation
+                reviewer.client.review_policy = {
+                    k: batch[k] for k in ("risk", "risk_signals", "strategy", "workers") if k in batch
+                }
                 if allocation:
                     meter["allocation"] = allocation
                 batch_key = f"{task_id}:{current}"
@@ -394,6 +398,7 @@ class BatchReview:
                 batch["findings"] = len(done[bid].get("findings", []))
                 if done[bid].get("allocation"):
                     batch["allocation"] = done[bid]["allocation"]
+                batch["executed_strategy"] = done[bid]["summary"].get("collaboration", {}).get("strategy")
         return {"complete": bool(plan) and len(done) == len(batches), "completed": len(done),
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
 

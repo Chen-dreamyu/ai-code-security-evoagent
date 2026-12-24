@@ -25,7 +25,7 @@ class ServiceTests(unittest.TestCase):
     def tearDown(self):
         os.unlink(self.path)
 
-    # 验证同步审查生成完整报告，普通任务按约定完成 5 次角色模型调用。
+    # 高风险规则命中需要额外的 Lead 评估，即使模型初判为普通风险。
     def test_end_to_end_review(self):
         diff = "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+eval(data)\n"
         service = enable_agentic_service(ReviewService(self.settings))
@@ -40,13 +40,13 @@ class ServiceTests(unittest.TestCase):
             ["lead", "security", "correctness-reliability", "critic"],
             result["report"]["collaboration"]["roles"],
         )
-        self.assertEqual(5, result["report"]["execution"]["llm_calls"])
-        self.assertEqual("normal", result["report"]["collaboration"]["risk_level"])
+        self.assertEqual(6, result["report"]["execution"]["llm_calls"])
+        self.assertEqual("high", result["report"]["collaboration"]["risk_level"])
         role_calls = {}
         for call in result["report"]["execution"]["model_call_log"]:
             role_calls[call["role"]] = role_calls.get(call["role"], 0) + 1
         self.assertEqual({
-            "lead": 2, "security": 1,
+            "lead": 3, "security": 1,
             "correctness-reliability": 1, "critic": 1,
         }, role_calls)
         self.assertEqual(0, result["report"]["collaboration"]["revision_rounds"])

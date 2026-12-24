@@ -225,6 +225,32 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual(7000, final["total_tokens"])
         self.assertEqual(7000, final["budget"]["charged_tokens"])
 
+    def test_document_candidate_escalates_and_explicit_skills_disable_shortcut(self):
+        diff = "--- a/docs/help.md\n+++ b/docs/help.md\n@@ -1 +1 @@\n-old\n+Welcome\n"
+        service = self.create_service()
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                action = super().complete_json(role, system, user, ledger, max_tokens)
+                if role == "correctness-reliability":
+                    action["findings"] = [{
+                        "rule_id": "QUALITY-UNFINISHED", "severity": "low", "path": "docs/help.md",
+                        "line": 1, "evidence": "Welcome", "title": "Placeholder", "explanation": "Review copy",
+                    }]
+                return action
+
+        service.chat_client = Client()
+        result = service.create_review("org/repo", diff)
+        collab = result["report"]["collaboration"]
+        self.assertEqual("escalated", collab["strategy"])
+        self.assertIn("security", collab["roles"])
+        self.assertIn("critic", collab["roles"])
+        self.assertEqual(1, len(collab["critic_decisions"]))
+        service.chat_client = FakeAgenticClient()
+        forced = service.create_review("org/repo", diff, enabled_skills=["code-quality"])
+        self.assertEqual("multi", forced["report"]["collaboration"]["strategy"])
+        self.assertIn("lead", forced["report"]["collaboration"]["roles"])
+
     def test_pressure_reduces_first_output_without_omitting_work(self):
         limits = []
 
