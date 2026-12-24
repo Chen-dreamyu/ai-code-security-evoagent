@@ -4,6 +4,16 @@ from review_costs import measure, samples
 
 
 class ReviewCostTests(unittest.TestCase):
+    def test_empty_candidates_skip_two_votes_but_keep_real_findings(self):
+        ordinary = measure(samples()["ordinary"])
+        self.assertEqual(3, ordinary["calls"])
+        self.assertNotIn("critic", ordinary["phases"])
+        self.assertNotIn("finalize", ordinary["phases"])
+        candidate = measure(samples()["candidate"])
+        self.assertEqual(["SEC-EVAL"], candidate["findings"])
+        self.assertEqual(1, candidate["phases"]["critic"])
+        self.assertEqual(1, candidate["phases"]["finalize"])
+
     def test_synthetic_workload_and_meter(self):
         cases = samples()
         self.assertEqual(1048576, len(cases["large"].encode()))

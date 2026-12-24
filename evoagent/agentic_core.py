@@ -635,7 +635,7 @@ class AgenticReviewer(Reviewer):
             self._save_lead_session(task_id, session, ledger)
 
         risk_level = self._normalize_risk_level(session.get("risk_level"))
-        # 普通任务默认 Lead 分派、双 Worker、Critic、Lead 终审，共 5 次模型调用。
+        # 分批审查仅在存在候选时调用 Critic 和 Lead 终审。
         # 高风险任务才开放 Worker/Critic 多步取证，并增加一次 Lead 检查和最多一轮返工。
         high_risk = risk_level == "high"
         self._run_pending_assignments(
@@ -784,9 +784,10 @@ class AgenticReviewer(Reviewer):
         )
         self._save_lead_session(task_id, session, ledger, completed=True)
 
+        actual_roles = {call.role for call in ledger.model_calls}
         roles = [
             name for name in ("lead", "security", "correctness-reliability", "critic")
-            if name in enabled
+            if name in enabled and (not getattr(self.client, "lossless", False) or name in actual_roles)
         ]
         collaboration = {
             "protocol": "lead-workers",
@@ -813,10 +814,11 @@ class AgenticReviewer(Reviewer):
         }
         # Report the effective catalog, not the wider upper bound for a Worker role.
         permissions = {name: set() for name in roles}
-        if high_risk and "critic" in enabled:
+        if high_risk and "critic" in roles:
             permissions["critic"].update(ROLE_PERMISSIONS["critic"])
         for result in session["worker_results"].values():
-            permissions[result["worker"]].update(result.get("tool_permissions", []))
+            if result["worker"] in permissions:
+                permissions[result["worker"]].update(result.get("tool_permissions", []))
         components = session["scanner_components"] + [
             component(
                 ComponentKind.LLM_AGENT, name,
@@ -831,7 +833,8 @@ class AgenticReviewer(Reviewer):
     @staticmethod
     def _finding_groups(candidates):
         size = 4
-        for start in range(0, max(len(candidates), 1), size):
+        # Both voting phases select existing candidate indices and cannot add new ones.
+        for start in range(0, len(candidates), size):
             yield start, candidates[start:start + size]
 
     @staticmethod
