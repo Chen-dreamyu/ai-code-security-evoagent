@@ -1,9 +1,22 @@
 import unittest
 
-from review_costs import measure, samples
+from compare_review_costs import compare
+from review_costs import measure, samples, replay
 
 
 class ReviewCostTests(unittest.TestCase):
+    def test_score_replays_per_case_without_sharing_memory(self):
+        case = {"id": "example", "split": "validation", "diff": samples()["candidate"],
+                "expected_findings": [{"rule_id": "SEC-EVAL", "path": "a.py", "start_line": 1,
+                                       "end_line": 1, "severity": "critical", "cwe": "CWE-95"}]}
+        rows = replay([case, dict(case, id="clean", diff=samples()["docs"], expected_findings=[])])
+        self.assertEqual(1, rows["example"]["tp"])
+        self.assertEqual(0, rows["clean"]["fp"])
+        self.assertEqual(1, rows["clean"]["calls"])
+        self.assertEqual(2, compare(rows, rows)["after"]["all"]["exact"])
+        with self.assertRaisesRegex(ValueError, "Unpaired"):
+            compare(rows, {})
+
     def test_plain_document_uses_one_worker_and_sensitive_code_keeps_assessment(self):
         docs = measure(samples()["docs"])
         self.assertEqual({"correctness-reliability": 1}, docs["phases"])

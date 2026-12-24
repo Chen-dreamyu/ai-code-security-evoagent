@@ -13,6 +13,8 @@ if __name__ == "__main__":
 from agentic_fake import FakeAgenticClient
 from evoagent.config import Settings
 from evoagent.context_manager import estimate_tokens
+from evoagent.evaluation_harness import one_to_one_match
+from evoagent.harness import ReviewHarness
 from evoagent.service import ReviewService
 
 
@@ -76,5 +78,41 @@ def measure(diff):
             service.queue.close()
 
 
+def replay(cases):
+    """Offline regression of scanner, routing and release gates, not model reasoning."""
+    results = {}
+    with tempfile.TemporaryDirectory() as directory:
+        service = ReviewService(Settings(
+            host="127.0.0.1", port=8080, db_path=str(Path(directory, "paired.db")),
+            max_diff_bytes=1048576, max_steps=8, timeout_seconds=120, memory_enabled=False,
+            llm_base_url="", llm_api_key="", llm_model="", github_webhook_secret="",
+            github_token="", auto_post_review=False, agent_token_budget=24000,
+            review_task_token_budget=64000, skills_dir=str(ROOT / "skills"),
+        ))
+        try:
+            for case in cases:
+                service.chat_client = EstimatedClient()
+                result = service.create_review("offline/" + case["id"], case["diff"])
+                if result["state"] != "SUCCESS":
+                    raise RuntimeError(f"{case['id']}: {result['state']}")
+                report = ReviewHarness._report_from_dict(result["report"])
+                expected = [f for f in case["expected_findings"] if f.get("should_comment", True)]
+                matches = one_to_one_match(expected, report.findings)
+                results[case["id"]] = {
+                    "split": case["split"], "calls": report.execution["llm_calls"],
+                    "tokens": report.execution["total_tokens"], "tp": len(matches),
+                    "fp": len(report.findings) - len(matches), "fn": len(expected) - len(matches),
+                    "locations": sorted([f.path, f.line, f.rule_id] for f in report.findings),
+                }
+        finally:
+            service.queue.close()
+    return results
+
+
 if __name__ == "__main__":
-    print(json.dumps({k: measure(v) for k, v in samples().items()}, indent=2, sort_keys=True))
+    if sys.argv[1:] == ["--corpus"]:
+        with (ROOT / "evaluation_data/pr_diff_100.jsonl").open(encoding="utf-8") as handle:
+            output = replay([json.loads(line) for line in handle if line.strip()])
+    else:
+        output = {k: measure(v) for k, v in samples().items()}
+    print(json.dumps(output, indent=2, sort_keys=True))

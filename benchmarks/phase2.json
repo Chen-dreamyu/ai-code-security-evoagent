@@ -1,0 +1,97 @@
+{
+  "candidate": {
+    "batches": 1,
+    "calls": 6,
+    "completed": 1,
+    "findings": [
+      "SEC-EVAL"
+    ],
+    "input": 13052,
+    "output": 348,
+    "phases": {
+      "assess-workers": 1,
+      "correctness-reliability": 1,
+      "critic": 1,
+      "delegate": 1,
+      "finalize": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 13400
+  },
+  "docs": {
+    "batches": 1,
+    "calls": 1,
+    "completed": 1,
+    "findings": [],
+    "input": 1860,
+    "output": 15,
+    "phases": {
+      "correctness-reliability": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 1875
+  },
+  "large": {
+    "batches": 35,
+    "calls": 5,
+    "completed": 1,
+    "findings": [],
+    "input": 48012,
+    "output": 473,
+    "phases": {
+      "correctness-reliability": 1,
+      "delegate": 2,
+      "overview": 1,
+      "security": 1
+    },
+    "state": "PAUSED_BUDGET",
+    "tokens": 48485
+  },
+  "medium": {
+    "batches": 1,
+    "calls": 3,
+    "completed": 1,
+    "findings": [],
+    "input": 19222,
+    "output": 240,
+    "phases": {
+      "correctness-reliability": 1,
+      "delegate": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 19462
+  },
+  "ordinary": {
+    "batches": 1,
+    "calls": 3,
+    "completed": 1,
+    "findings": [],
+    "input": 7681,
+    "output": 240,
+    "phases": {
+      "correctness-reliability": 1,
+      "delegate": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 7921
+  },
+  "sensitive": {
+    "batches": 1,
+    "calls": 4,
+    "completed": 1,
+    "findings": [],
+    "input": 9409,
+    "output": 275,
+    "phases": {
+      "assess-workers": 1,
+      "correctness-reliability": 1,
+      "delegate": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 9684
+  }
+}

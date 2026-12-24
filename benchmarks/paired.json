@@ -1,0 +1,61 @@
+{
+  "changed_locations": [],
+  "before": {
+    "validation": {
+      "cases": 80,
+      "exact": 65,
+      "calls": 400,
+      "tokens": 994814,
+      "tp": 22,
+      "fp": 5,
+      "fn": 10
+    },
+    "holdout": {
+      "cases": 20,
+      "exact": 15,
+      "calls": 100,
+      "tokens": 242809,
+      "tp": 3,
+      "fp": 0,
+      "fn": 5
+    },
+    "all": {
+      "cases": 100,
+      "exact": 80,
+      "calls": 500,
+      "tokens": 1237623,
+      "tp": 25,
+      "fp": 5,
+      "fn": 15
+    }
+  },
+  "after": {
+    "validation": {
+      "cases": 80,
+      "exact": 65,
+      "calls": 337,
+      "tokens": 980384,
+      "tp": 22,
+      "fp": 5,
+      "fn": 10
+    },
+    "holdout": {
+      "cases": 20,
+      "exact": 15,
+      "calls": 69,
+      "tokens": 210431,
+      "tp": 3,
+      "fp": 0,
+      "fn": 5
+    },
+    "all": {
+      "cases": 100,
+      "exact": 80,
+      "calls": 406,
+      "tokens": 1190815,
+      "tp": 25,
+      "fp": 5,
+      "fn": 15
+    }
+  }
+}

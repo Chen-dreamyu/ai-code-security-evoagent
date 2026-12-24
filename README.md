@@ -7,7 +7,7 @@
 - JSON API 与 Markdown 报告
 - webhook HMAC-SHA256 签名校验，以及可选的 GitHub PR 评论回写
 - Web 管理台、任务 Dashboard 与 Prometheus 指标
-- 普通任务采用固定单轮多 Agent 协作（Lead 2 次、双 Worker 各 1 次、Critic 1 次，共 5 次 LLM 调用）；高风险任务最多允许一轮 Worker 返工
+- 分批审查按风险选择路径。小段纯文档可用单 Worker，普通代码默认由 Lead 分派给两个 Worker，无候选时跳过投票。高风险任务增加一次 Lead 评估，最多返工一轮。
 - LLM unified patch、AST/CST、沙箱前后测试对比与仅 Draft PR 的修复闭环
 - PostgreSQL、Redis 生产模式
 - 失败案例回流、提示词评测、版本激活与回滚
@@ -22,6 +22,8 @@
 - OpenTelemetry Trace、Prometheus 指标和持久化告警
 
 ## 分批审查和版本管理
+
+详见[第二阶段的调度设计和离线实验](benchmarks/README.md)。通过 `python tests/review_costs.py` 可在临时 SQLite 数据库重跑六组模拟请求，无需 API Key。
 
 - 新审查自动按文件、hunk 和变更行拆批。每批保留变更原文与行号，二进制和文件元信息单独列出。任务中心展示已审范围、预算和失败原因。
 - Web 提交使用异步任务。Token 不足时任务状态为 `PAUSED_BUDGET`，在任务详情追加额度，或调用 `POST /v1/tasks/{id}/resume` 并传 `additional_tokens`。已完成批次和角色阶段会复用。`EVOAGENT_REVIEW_TASK_TOKEN_BUDGET` 控制初始额度。
