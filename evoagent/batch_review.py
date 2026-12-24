@@ -10,6 +10,7 @@ from .harness import ReviewHarness
 from .llm import ModelResponseError
 from .models import ReviewReport, TaskState, TraceEvent
 from .review_batches import parse_batch, plan_batches, token_bound
+from .review_planning import RiskAnalyzer
 from .runtime import RuntimeBudgetExceeded, RuntimeCancelled
 from .store import utc_now
 from .telemetry import ExecutionLedger
@@ -223,6 +224,7 @@ class BatchReview:
             if not plan:
                 self.store.transition(task_id, self._event(task, TaskState.PLANNING, "Planning Diff batches"))
                 batches, metadata = plan_batches(diff, snapshot["batch_tokens"], task["input"].get("repository_root", ""))
+                RiskAnalyzer.prioritize(diff, batches)
                 plan = {"batches": batches, "metadata": metadata}
                 self._save(task_id, PLAN, plan)
             self.store.transition(task_id, self._event(task, TaskState.EXECUTING, "Reviewing planned batches"))
@@ -342,6 +344,9 @@ class BatchReview:
             return False
         next_id = plan.get("next_batch_id", max(item["id"] for item in plan["batches"]) + 1)
         for child in children:
+            for field in ("risk", "risk_signals"):
+                if field in batch:
+                    child[field] = batch[field]
             child["id"] = next_id
             next_id += 1
             child["structural_signals"] = [signal for signal in batch.get("structural_signals", [])
