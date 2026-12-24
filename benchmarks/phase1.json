@@ -1,0 +1,108 @@
+{
+  "candidate": {
+    "batches": 1,
+    "calls": 5,
+    "completed": 1,
+    "findings": [
+      "SEC-EVAL"
+    ],
+    "input": 10583,
+    "output": 313,
+    "phases": {
+      "correctness-reliability": 1,
+      "critic": 1,
+      "delegate": 1,
+      "finalize": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 10896
+  },
+  "docs": {
+    "batches": 1,
+    "calls": 5,
+    "completed": 1,
+    "findings": [],
+    "input": 9009,
+    "output": 286,
+    "phases": {
+      "correctness-reliability": 1,
+      "critic": 1,
+      "delegate": 1,
+      "finalize": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 9295
+  },
+  "large": {
+    "batches": 293,
+    "calls": 21,
+    "completed": 4,
+    "findings": [],
+    "input": 59228,
+    "output": 1167,
+    "phases": {
+      "correctness-reliability": 4,
+      "critic": 4,
+      "delegate": 4,
+      "finalize": 4,
+      "overview": 1,
+      "security": 4
+    },
+    "state": "PAUSED_BUDGET",
+    "tokens": 60395
+  },
+  "medium": {
+    "batches": 4,
+    "calls": 21,
+    "completed": 4,
+    "findings": [],
+    "input": 55902,
+    "output": 1167,
+    "phases": {
+      "correctness-reliability": 4,
+      "critic": 4,
+      "delegate": 4,
+      "finalize": 4,
+      "overview": 1,
+      "security": 4
+    },
+    "state": "SUCCESS",
+    "tokens": 57069
+  },
+  "ordinary": {
+    "batches": 1,
+    "calls": 5,
+    "completed": 1,
+    "findings": [],
+    "input": 8991,
+    "output": 286,
+    "phases": {
+      "correctness-reliability": 1,
+      "critic": 1,
+      "delegate": 1,
+      "finalize": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 9277
+  },
+  "sensitive": {
+    "batches": 1,
+    "calls": 5,
+    "completed": 1,
+    "findings": [],
+    "input": 9011,
+    "output": 286,
+    "phases": {
+      "correctness-reliability": 1,
+      "critic": 1,
+      "delegate": 1,
+      "finalize": 1,
+      "security": 1
+    },
+    "state": "SUCCESS",
+    "tokens": 9297
+  }
+}
