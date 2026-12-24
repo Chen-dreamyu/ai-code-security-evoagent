@@ -846,13 +846,13 @@ class ReviewService:
             for value in (task.get("input") or {}).get("enabled_skills") or []
             if str(value).strip()
         }
-        task_skills.update(
-            str(value).strip().lower()
-            for value in ((task.get("report") or {}).get("collaboration") or {}).get(
-                "agent_skills", []
+        # Older stored reports only copied the first batch's Skills to the top level.
+        collaboration = task["report"].get("collaboration") or {}
+        for scope in [collaboration, *(collaboration.get("batches") or [])]:
+            task_skills.update(
+                str(value).strip().lower() for value in scope.get("agent_skills") or []
+                if str(value).strip()
             )
-            if str(value).strip()
-        )
         if skill_name != "llm-review" and skill_name not in task_skills:
             raise ValueError("feedback skill_name was not used by this review task")
         self.store.record_failure_case(

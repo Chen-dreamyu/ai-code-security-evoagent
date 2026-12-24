@@ -368,6 +368,34 @@ class BatchReview:
                 "total": len(batches), "batches": batches, "metadata": plan.get("metadata", [])}
 
     @staticmethod
+    def _collaboration(done):
+        if not done:
+            return {}
+        batches = [
+            {**(item["summary"].get("collaboration") or {}), "batch_id": bid}
+            for bid, item in sorted(done.items())
+        ]
+        if len(batches) == 1:
+            return batches[0]
+        # Each Lead owns its own candidate indices. Keep those decisions batch-scoped.
+        levels = {"low": 1, "normal": 2, "high": 3}
+        summary = {
+            "protocol": batches[0].get("protocol", "unknown"), "batches": batches,
+            "roles": list(dict.fromkeys(role for b in batches for role in b.get("roles", []))),
+            "agent_skills": sorted({name for b in batches for name in b.get("agent_skills", [])}),
+            "risk_level": max((b.get("risk_level", "unknown") for b in batches),
+                              key=lambda level: levels.get(level, 0)),
+            "critic_decisions": [
+                {**vote, "batch_id": b["batch_id"]}
+                for b in batches for vote in b.get("critic_decisions", [])
+            ],
+        }
+        for key in ("revision_rounds", "scanner_findings", "candidate_findings_before_critic",
+                    "accepted_findings"):
+            summary[key] = sum(b.get(key, 0) for b in batches)
+        return summary
+
+    @staticmethod
     def build_report(task, done, plan, meter, guide=None):
         from .agentic_core import AgenticReviewer
 
@@ -391,14 +419,9 @@ class BatchReview:
         for key in ("model_call_log", "tool_call_log"):
             execution[key] = [row for item in runs for row in item.get("execution", {}).get(key, [])]
         execution.update({"coverage": coverage, "budget": dict(meter)})
-        collaboration = dict(first.get("collaboration") or {})
+        collaboration = BatchReview._collaboration(done)
         if guide:
             collaboration["lead_focus"] = guide["review_focus"]
-        if len(summaries) > 1:
-            collaboration["batches"] = [item.get("collaboration") or {} for item in summaries]
-            collaboration["roles"] = list(dict.fromkeys(
-                role for item in collaboration["batches"] for role in item.get("roles", [])
-            ))
         return ReviewReport(task["repository"], task.get("pull_request"), summary, risk,
                             findings, files, "agentic-reviewer", collaboration,
                             first.get("run_mode") or {}, first.get("components") or [], execution)

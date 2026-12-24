@@ -70,7 +70,7 @@ def to_markdown(report: Dict[str, Any]) -> str:
             "- Protocol: `%s`" % collaboration.get("protocol", "unknown"),
             "- Actual roles: `%s`" % ", ".join(collaboration.get("roles") or []),
             "- Candidate findings: `%s`; critic decisions: `%s`" % (
-                collaboration.get("candidate_findings", 0),
+                collaboration.get("candidate_findings_before_critic", collaboration.get("candidate_findings", 0)),
                 len(collaboration.get("critic_decisions") or []),
             ),
             "",

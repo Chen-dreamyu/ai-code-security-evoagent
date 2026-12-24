@@ -52,6 +52,26 @@ class ReviewBatchTests(unittest.TestCase):
         ))
 
 
+TWO_FILES = "".join(
+    f"--- a/file{i}.txt\n+++ b/file{i}.txt\n@@ -1 +1 @@\n-old\n+{'abcde' * 600}\n"
+    for i in range(2)
+)
+
+
+class TwoBatchClient(FakeAgenticClient):
+    """The second file needs a different Skill and deeper review."""
+
+    def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+        task = json.loads(json.loads(user)["task"])
+        action = super().complete_json(role, system, user, ledger, max_tokens)
+        if task.get("phase") == "delegate":
+            second = "file1.txt" in task["changed_files"]
+            action["risk_level"] = "high" if second else "low"
+            for assignment in action["delegations"]:
+                assignment["skills"] = ["performance-review" if second else "code-quality"]
+        return action
+
+
 class BatchedServiceTests(unittest.TestCase):
     def setUp(self):
         handle, self.path = tempfile.mkstemp(suffix=".db")
@@ -70,6 +90,21 @@ class BatchedServiceTests(unittest.TestCase):
     def create_service(self, **options):
         self.service = enable_agentic_service(ReviewService(replace(self.settings, **options)))
         return self.service
+
+    def test_later_batch_risk_and_skill_reach_report_and_feedback(self):
+        service = self.create_service()
+        service.chat_client = TwoBatchClient()
+        result = service.create_review("org/repo", TWO_FILES)
+        collab = result["report"]["collaboration"]
+        self.assertEqual(["low", "high"], [b["risk_level"] for b in collab["batches"]])
+        self.assertEqual("high", collab["risk_level"])
+        self.assertEqual(["code-quality", "performance-review"], collab["agent_skills"])
+        feedback = service.record_feedback(
+            result["task_id"], "accepted", None, "Reviewed", skill_name="performance-review",
+        )
+        self.assertTrue(feedback["recorded"])
+        with self.assertRaisesRegex(ValueError, "not used"):
+            service.record_feedback(result["task_id"], "accepted", None, "", skill_name="test-quality")
 
     def test_budget_pause_resumes_only_unfinished_and_confirmation_is_idempotent(self):
         service = self.create_service(review_task_token_budget=6200)
