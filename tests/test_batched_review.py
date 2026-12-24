@@ -5,7 +5,7 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, current_thread
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
 from evoagent.batch_review import BatchReview, ReviewConflict
@@ -276,6 +276,22 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual(0, usage["budget"]["reserved_tokens"])
         self.assertEqual(0, usage["budget"]["pending_calls"])
         self.assertEqual(3, len(usage["model_call_log"]))
+
+    def test_tight_budget_serializes_in_assignment_order(self):
+        service = self.create_service(review_task_token_budget=6200)
+        workers = []
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                if role in ("security", "correctness-reliability"):
+                    workers.append((role, current_thread()))
+                return super().complete_json(role, system, user, ledger, max_tokens)
+
+        service.chat_client = Client()
+        result = service.create_review("org/repo", DIFF)
+        self.assertEqual("SUCCESS", result["state"])
+        self.assertEqual(["security", "correctness-reliability"], [role for role, _ in workers])
+        self.assertIs(workers[0][1], workers[1][1])
 
     def test_failed_parallel_worker_settles_without_losing_completed_sibling(self):
         service = self.create_service()

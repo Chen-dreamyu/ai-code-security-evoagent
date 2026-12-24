@@ -81,6 +81,12 @@ class MeteredClient:
         self.allocation = {}
         self.review_policy = {}
 
+    def worker_slots(self, role_budgets):
+        # Keep assignment order when the remaining budget cannot cover two full reservations.
+        maximum = min(self.context.context_window_tokens - 64, self.context.input_token_budget + 4000)
+        pair = sum(min(budget, maximum) for budget in role_budgets[:2])
+        return 2 if len(role_budgets) > 1 and self.limit - self.meter["charged_tokens"] >= pair else 1
+
     def _reserve(self, role, prompt, user, output_cap, remaining, attempt, previous_error):
         with self.lock:
             capacity = min(remaining, self.context.context_window_tokens - 64)

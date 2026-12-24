@@ -1185,7 +1185,10 @@ class AgenticReviewer(Reviewer):
 
         failure = None
         lossless = getattr(self.client, "lossless", False)
-        with ThreadPoolExecutor(max_workers=min(2, len(pending)) if lossless else len(pending)) as pool:
+        slots = len(pending)
+        if lossless:
+            slots = self.client.worker_slots([self._token_budget(item["worker"]) for item in pending])
+        with ThreadPoolExecutor(max_workers=slots) as pool:
             futures = {pool.submit(run, item): item for item in pending}
             for future in as_completed(futures):
                 assignment = futures[future]
