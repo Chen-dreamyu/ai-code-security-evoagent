@@ -4,6 +4,12 @@ from review_costs import measure, samples
 
 
 class ReviewCostTests(unittest.TestCase):
+    def test_roomy_role_budget_packs_four_files_without_truncation(self):
+        row = measure(samples()["medium"])
+        self.assertEqual("SUCCESS", row["state"])
+        self.assertEqual(1, row["batches"])
+        self.assertEqual(3, row["calls"])
+
     def test_empty_candidates_skip_two_votes_but_keep_real_findings(self):
         ordinary = measure(samples()["ordinary"])
         self.assertEqual(3, ordinary["calls"])

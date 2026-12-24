@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from .agentic_core import AgenticReviewer
 from .auth import AuthManager
 from .batch_review import BatchReview, ENGINE, ReviewConflict, SNAPSHOT, checkpoint
+from .review_batches import batch_token_limit
 from .config import Settings
 from .context_manager import ContextManager
 from .evolution import EvolutionEngine
@@ -293,8 +294,8 @@ class ReviewService:
                 "context_window_tokens", "input_token_budget", "diff_token_budget", "observation_token_budget",
                 "recent_observations", "map_chunk_tokens",
             )},
-            "batch_tokens": max(128, min(context.diff_token_budget, context.input_token_budget // 4,
-                                         context.context_window_tokens // 4, min(sizes) // 5, 1600)),
+            "batch_tokens": batch_token_limit(context.diff_token_budget, context.input_token_budget,
+                                              context.context_window_tokens, min(sizes)),
             "skill_versions": {name: item.version for name, item in skills.items()},
             "canaries": canaries,
             "skills": [{"version": item.version, "artifact": item.to_artifact()} for item in skills.values()],

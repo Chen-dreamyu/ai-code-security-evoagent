@@ -16,6 +16,14 @@ def token_bound(value: str) -> int:
     return (estimate_tokens(value) * 5 + 3) // 4 + 32
 
 
+def batch_token_limit(diff, input_limit, window, role):
+    """Initial planning estimate. The fully serialized request is checked separately."""
+    capacity = min(input_limit, min(window, role) - 1024)  # reserve a response
+    # Leave room for instructions, Skill bodies and tools, then allow for JSON escaping.
+    available = (capacity - 4096) * 3 // 4
+    return max(128, min(diff, max(capacity // 5, available)))
+
+
 @dataclass(frozen=True)
 class Change:
     old_path: str

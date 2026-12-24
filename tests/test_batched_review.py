@@ -19,6 +19,16 @@ DIFF = "--- a/a.py\n+++ b/a.py\n@@ -5 +5 @@\n-old_value\n+new_value\n"
 
 
 class ReviewBatchTests(unittest.TestCase):
+    def test_batch_size_respects_the_smallest_budget(self):
+        from evoagent.review_batches import batch_token_limit
+        for tiny in range(4):
+            limits = [24000, 24000, 24000, 24000]
+            limits[tiny] = 1400
+            self.assertLessEqual(batch_token_limit(*limits), 1400)
+        self.assertGreater(batch_token_limit(12000, 20000, 32768, 24000), 5000)
+        self.assertLess(batch_token_limit(12000, 20000, 32768, 8000),
+                        batch_token_limit(12000, 20000, 32768, 24000))
+
     def test_large_lines_and_deletions_are_preserved(self):
         old = "old_" * 1000
         new = "ä中x" * 2000
