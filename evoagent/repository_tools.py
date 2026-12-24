@@ -427,7 +427,8 @@ class RepositoryToolSuite:
                 self.run_repository_checks,
             ),
         }
-        selected = allowed or set(specs)
+        # An explicit empty set means the role and Skill share no permitted tools.
+        selected = set(specs) if allowed is None else allowed
         tools = []
         for name in sorted(selected.intersection(specs)):
             description, schema, handler = specs[name]

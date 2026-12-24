@@ -339,7 +339,7 @@ class ReviewService:
             "name": skill.name, "version": skill.version,
             "description": skill.description, "source": skill.source,
             "kind": "agent-skill", "sandboxed": False,
-            "permissions": list(skill.allowed_tools),
+            "permissions": list(skill.allowed_tools or ()),
             "content_sha256": skill.content_sha256,
             "resources": list(skill.resource_paths),
         } for skill in self._active_agent_skills(tenant_id)]

@@ -811,17 +811,18 @@ class AgenticReviewer(Reviewer):
             "critic_decisions": session["critic_decisions"],
             "stop_reason": session["stop_reason"],
         }
+        # Report the effective catalog, not the wider upper bound for a Worker role.
+        permissions = {name: set() for name in roles}
+        if high_risk and "critic" in enabled:
+            permissions["critic"].update(ROLE_PERMISSIONS["critic"])
+        for result in session["worker_results"].values():
+            permissions[result["worker"]].update(result.get("tool_permissions", []))
         components = session["scanner_components"] + [
             component(
                 ComponentKind.LLM_AGENT, name,
                 token_budget=self._token_budget(name),
                 time_budget_seconds=self.default_time_budget,
-                tool_permissions=(
-                    sorted(ROLE_PERMISSIONS[name])
-                    if high_risk and name in {
-                        "security", "correctness-reliability", "critic",
-                    } else []
-                ),
+                tool_permissions=sorted(permissions[name]),
             )
             for name in roles
         ]
@@ -1146,6 +1147,7 @@ class AgenticReviewer(Reviewer):
                     json.dumps(context, ensure_ascii=False), tools, ledger,
                 ),
                 "custom_rule_ids": sorted(custom_rule_ids),
+                "tool_permissions": tools.names(),
             }
 
         failure = None
@@ -1165,6 +1167,7 @@ class AgenticReviewer(Reviewer):
                         "assignment_id": assignment["assignment_id"],
                         "run_id": run_id, "worker": assignment["worker"],
                         "revision_round": revision_round, "status": "completed",
+                        "tool_permissions": completed["tool_permissions"],
                         "findings": [item.to_dict() for item in findings], "error": "",
                     }
                 except Exception as exc:
@@ -1254,7 +1257,7 @@ class AgenticReviewer(Reviewer):
     @staticmethod
     def _skill_tool_permissions(worker, skills):
         base = set(ROLE_PERMISSIONS[worker])
-        restrictions = [set(skill.allowed_tools) for skill in skills if skill.allowed_tools]
+        restrictions = [set(skill.allowed_tools) for skill in skills if skill.allowed_tools is not None]
         if not restrictions:
             return base
         return base.intersection(set().union(*restrictions))
@@ -1262,9 +1265,14 @@ class AgenticReviewer(Reviewer):
     # 注册 Skill 资源读取工具，让 Worker 按需读取分派到的资源。
     @staticmethod
     def _register_skill_resource_tool(tools, selected_skills):
-        if not any(skill.resource_paths for skill in selected_skills):
+        by_name = {
+            skill.name: skill for skill in selected_skills
+            if skill.resource_paths and (
+                skill.allowed_tools is None or "read_skill_resource" in skill.allowed_tools
+            )
+        }
+        if not by_name:
             return
-        by_name = {skill.name: skill for skill in selected_skills}
 
         # 检查 Skill 是否在当前分派范围内，再读取指定资源文本。
         def read_skill_resource(skill: str, path: str):

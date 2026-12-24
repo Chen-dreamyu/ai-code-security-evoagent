@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from dataclasses import replace
+from pathlib import Path
 
 from agentic_fake import FakeAgenticClient, enable_agentic_service
 from evoagent.batch_review import BatchReview, ReviewConflict
@@ -91,6 +92,42 @@ class BatchedServiceTests(unittest.TestCase):
         self.service = enable_agentic_service(ReviewService(replace(self.settings, **options)))
         return self.service
 
+    def test_high_risk_worker_respects_empty_skill_and_disjoint_permissions(self):
+        catalogs = {}
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                managed = json.loads(user)
+                task = json.loads(managed["task"])
+                action = super().complete_json(role, system, user, ledger, max_tokens)
+                if task.get("phase") == "delegate":
+                    action["risk_level"] = "high"
+                    for assignment in action["delegations"]:
+                        assignment["skills"] = [
+                            "no-tools" if assignment["worker"] == "security" else "lead-only"
+                        ]
+                if role in ("security", "correctness-reliability"):
+                    catalogs[role] = [tool["name"] for tool in managed["available_tools"]]
+                return action
+
+        with tempfile.TemporaryDirectory() as root:
+            for name, allowed in (("no-tools", "[]"), ("lead-only", "[list_repository]")):
+                package = Path(root, name)
+                package.mkdir()
+                (package / "SKILL.md").write_text(
+                    f"---\nname: {name}\ndescription: Test\nallowed-tools: {allowed}\n---\nReview.",
+                    encoding="utf-8",
+                )
+                (package / "notes.txt").write_text("Test resource", encoding="utf-8")
+            service = self.create_service(skills_dir=root)
+            service.chat_client = Client()
+            result = service.create_review("org/repo", DIFF)
+        self.assertEqual({"security": [], "correctness-reliability": []}, catalogs)
+        self.assertEqual(catalogs, {
+            c["name"]: c["tool_permissions"]
+            for c in result["report"]["components"] if c["name"] in catalogs
+        })
+
     def test_later_batch_risk_and_skill_reach_report_and_feedback(self):
         service = self.create_service()
         service.chat_client = TwoBatchClient()
@@ -99,6 +136,9 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual(["low", "high"], [b["risk_level"] for b in collab["batches"]])
         self.assertEqual("high", collab["risk_level"])
         self.assertEqual(["code-quality", "performance-review"], collab["agent_skills"])
+        components = {c["name"]: c for c in result["report"]["components"]}
+        self.assertIn("read_file", components["security"]["tool_permissions"])
+        self.assertNotIn("git_context", components["security"]["tool_permissions"])
         feedback = service.record_feedback(
             result["task_id"], "accepted", None, "Reviewed", skill_name="performance-review",
         )

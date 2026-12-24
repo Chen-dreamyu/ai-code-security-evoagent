@@ -8,6 +8,7 @@ import json
 from evoagent.agentic_core import BoundedRole
 from evoagent.context_manager import ContextManager
 from evoagent.memory import MemoryManager
+from evoagent.repository_tools import RepositoryToolSuite
 from evoagent.runtime import (
     AgentRuntime, AgentTool, RuntimeNode, ToolProtocolError, ToolRegistry,
 )
@@ -46,6 +47,16 @@ class RuntimeMemoryTests(unittest.TestCase):
         self.assertEqual(6, first["result"])
         self.assertEqual(6, second["result"])
         self.assertEqual(["plan", "execute"], calls)
+
+    def test_empty_repository_allowlist_has_no_tools(self):
+        suite = RepositoryToolSuite("", "", None)
+        self.assertIn("search_diff", suite.registry("security").names())
+        restricted = suite.registry("security", {"search_diff", "unknown"})
+        self.assertEqual(["search_diff"], restricted.names())
+        denied = suite.registry("security", set())
+        self.assertEqual([], denied.catalog())
+        with self.assertRaises(ToolProtocolError):
+            denied.invoke("search_diff", {"query": "example"})
 
     # 验证参数契约不满足时，在工具处理函数执行前拒绝请求。
     def test_tool_registry_validates_arguments_before_invocation(self):

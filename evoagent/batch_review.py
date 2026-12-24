@@ -425,6 +425,20 @@ class BatchReview:
         return summary
 
     @staticmethod
+    def _components(summaries):
+        # This is an audit of capabilities seen across batches, never an authorization source.
+        merged = {}
+        for summary in summaries:
+            for component in summary.get("components", []):
+                key = (component["kind"], component["name"])
+                aggregate = merged.setdefault(key, dict(component))
+                if "tool_permissions" in component:
+                    aggregate["tool_permissions"] = sorted(
+                        set(aggregate["tool_permissions"]).union(component["tool_permissions"])
+                    )
+        return list(merged.values())
+
+    @staticmethod
     def _execution(summaries, guide, done, saved, meter):
         runs = [item.get("execution", {}) for item in summaries]
         if guide:
@@ -475,7 +489,7 @@ class BatchReview:
             collaboration["lead_focus"] = guide["review_focus"]
         return ReviewReport(task["repository"], task.get("pull_request"), summary, risk,
                             findings, files, "agentic-reviewer", collaboration,
-                            first.get("run_mode") or {}, first.get("components") or [], execution)
+                            first.get("run_mode") or {}, BatchReview._components(summaries), execution)
 
     def details(self, task, may_review):
         task = copy(task)

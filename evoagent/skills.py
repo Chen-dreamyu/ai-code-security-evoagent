@@ -72,7 +72,8 @@ class AgentSkill:
     directory: str = ""
     resource_paths: Tuple[str, ...] = ()
     resource_contents: Mapping[str, str] = field(default_factory=dict, repr=False)
-    allowed_tools: Tuple[str, ...] = ()
+    # None inherits role defaults. An explicit empty tuple grants no tools.
+    allowed_tools: Optional[Tuple[str, ...]] = None
     content_sha256: str = ""
 
     # 验证 Skill 名称、描述、权限及资源，并对规范化内容计算指纹。
@@ -116,7 +117,8 @@ class AgentSkill:
             name=name, description=description, instructions=body, content=normalized,
             source=source, version=str(version), directory=os.path.abspath(directory) if directory else "",
             resource_paths=tuple(sorted(resource_contents)), resource_contents=resource_contents,
-            allowed_tools=tuple(dict.fromkeys(raw_tools)), content_sha256=digest,
+            allowed_tools=tuple(dict.fromkeys(raw_tools)) if "allowed-tools" in frontmatter else None,
+            content_sha256=digest,
         )
 
     # 从磁盘 Skill 包读取正文和文本资源，拒绝符号链接并检查大小限制。
@@ -279,7 +281,7 @@ class SkillRegistry:
             values.extend({
                 "name": skill.name, "version": skill.version,
                 "description": skill.description, "source": skill.source,
-                "sandboxed": False, "permissions": list(skill.allowed_tools),
+                "sandboxed": False, "permissions": list(skill.allowed_tools or ()),
                 "kind": "agent-skill", "content_sha256": skill.content_sha256,
                 "resources": list(skill.resource_paths),
             } for skill in self._agent_skills.values())

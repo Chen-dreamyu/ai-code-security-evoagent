@@ -284,7 +284,8 @@ skills/<skill-name>/
 
 - `name`：必须与目录名一致，且只使用小写字母、数字和连字符；
 - `description`：只用于目录发现和路由，应该短而明确地说明何时启用；
-- `allowed-tools`：该 Skill 允许 worker 使用的工具名集合。它是权限声明，不会安装或连接工具；最终权限还会与角色权限取交集；
+- 省略 `allowed-tools` 时，单个 Skill 沿用角色默认权限。显式写 `allowed-tools: []` 时，该 Skill 不授予任何工具。多个 Skill 同时生效时，合并显式声明的工具，再与角色允许的仓库工具取交集。交集为空时不注册仓库工具。
+- 带有资源文件的 Skill 如果声明了 `allowed-tools`，需要显式列出 `read_skill_resource` 才能读取自己的资源。其他 Skill 的授权不会开放该包的资源。
 
 frontmatter 后的 Markdown 正文才是 Skill 的核心。正文会在 Lead 选中 Skill 后注入对应 worker 的上下文，因此应写成可执行的审查协议，而不是几条标签式提示词。推荐至少包含：任务边界、适用/不适用范围、逐步调查流程、边界条件清单、证据与严重性标准、误报排除规则、修复与验证要求，以及稳定的输出字段。
 
