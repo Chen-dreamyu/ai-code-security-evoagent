@@ -96,7 +96,9 @@ class MeteredClient:
                 if self.cancelled():
                     raise RuntimeCancelled("Review cancelled")
                 spendable = self.limit - self.meter["charged_tokens"]
-                fitted, estimated = self._fit_auxiliary(prompt, user, min(capacity, spendable))
+                # _fit_auxiliary reserves 256 output tokens, which do not count against input.
+                fit_limit = min(capacity, spendable, self.context.input_token_budget + 256)
+                fitted, estimated = self._fit_auxiliary(prompt, user, fit_limit)
                 if estimated > self.context.input_token_budget or estimated + 128 > capacity:
                     raise BatchInputTooLarge(f"{role} request exceeds its configured input/role budget")
                 output = min(output_cap, capacity - estimated)

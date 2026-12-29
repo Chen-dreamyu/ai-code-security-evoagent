@@ -8,6 +8,25 @@ from evoagent.telemetry import ExecutionLedger
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_input_limit_trims_joint_review_before_splitting_diff(self):
+        from evoagent.batch_review import MeteredClient
+
+        context = ContextManager(input_token_budget=1024)
+        meter = dict.fromkeys(("charged_tokens", "reserved_tokens", "reported_tokens", "calls",
+                               "input_tokens", "output_tokens", "cost_usd", "failed_model_calls"), 0)
+        seen = []
+
+        class Client:
+            def complete_json(self, role, system, user, ledger, max_tokens):
+                seen.append(json.loads(json.loads(user)["task"]))
+                ledger.record_model(role, "fake", "fake", {"input_tokens": 100}, 1)
+                return {"action": "final", "findings": []}
+
+        client = MeteredClient(Client(), context, {}, meter, 8000, lambda m: None, lambda: False)
+        request = {"task": json.dumps({"diff": "current", "joint_review": {"pairs": ["x" * 3500]}})}
+        client.complete_role("security", "", json.dumps(request), ExecutionLedger("agentic"), 500, 8000, False)
+        self.assertEqual([{"diff": "current"}], seen)
+        self.assertEqual(0, meter["reserved_tokens"])
     def test_pinned_id_survives_summary_and_fetches_original_slice_once(self):
         requests, reads = [], []
 
