@@ -12,6 +12,17 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_joint_review_reuses_code_already_in_the_same_batch(self):
+        from evoagent.review_planning import ReviewPlan
+        from evoagent.task_memory import TaskMemory
+        from review_costs import linked_diff
+
+        plan = ReviewPlan.create(linked_diff(), 1100, [], {}).to_dict()
+        batch, = plan["batches"]
+        pairs = TaskMemory(plan).joint_review(batch)
+        self.assertTrue(pairs)
+        self.assertFalse(any("partial_added_lines" in pair for pair in pairs))
+
     def test_related_batches_rebind_after_dynamic_split(self):
         from evoagent.batch_review import BatchReview
         from evoagent.review_planning import ReviewPlan
@@ -44,6 +55,7 @@ class CodeContextTests(unittest.TestCase):
             plan = ReviewPlan.create(diff, 1024, [], {}).to_dict()
             link, = plan["links"]
             self.assertNotEqual(link["caller"]["path"], link["target"]["path"])
+
     def test_linked_cost_probe_counts_worker_inputs_with_both_functions(self):
         from review_costs import measure_linked
 
@@ -52,6 +64,7 @@ class CodeContextTests(unittest.TestCase):
         self.assertEqual(2, result["completed"])
         self.assertEqual(4, result["paired_worker_inputs"])
         self.assertEqual(7, result["calls"])
+
     def test_symbol_tool_queries_the_multilingual_index_as_hints_only(self):
         from evoagent.gates import FindingGate
         from evoagent.repository_tools import RepositoryToolSuite
@@ -67,6 +80,7 @@ class CodeContextTests(unittest.TestCase):
         self.assertEqual("Price.total", suite.symbol("render")["output"]["callees"][0]["symbol"])
         self.assertEqual("x.go", suite.symbol("Total")["output"]["definitions"][0]["path"])
         self.assertFalse(suite.registry("security", set()).names())
+
     def test_task_memory_rebuilds_from_completed_linked_batches_only(self):
         import json
         from evoagent.review_planning import ReviewPlan
@@ -85,6 +99,7 @@ class CodeContextTests(unittest.TestCase):
         self.assertEqual({}, memory.for_batch(third, done))
         self.assertEqual(view, TaskMemory(json.loads(json.dumps(plan))).for_batch(second, done))
         self.assertEqual({}, TaskMemory({"batches": [first]}).for_batch(first, done))
+
     def test_plan_packs_linked_hunks_before_unrelated_code_without_losing_lines(self):
         from evoagent.review_planning import ReviewPlan
         from evoagent.review_batches import parse_changes, token_bound
@@ -107,6 +122,7 @@ class CodeContextTests(unittest.TestCase):
         body = "def first():\n    return '" + "a"*120 + "'\ndef second():\n    return '" + "b"*120 + "'"
         plan = ReviewPlan.create(added("code.py", body), 130, [], {})
         self.assertEqual([(1, 2), (3, 4)], [(r["start"], r["end"]) for b in plan.batches for r in b["ranges"]])
+
     def test_graph_traverses_both_directions_without_revisiting_cycles(self):
         from evoagent.code_context import DependencyGraph
 
@@ -118,6 +134,7 @@ class CodeContextTests(unittest.TestCase):
         self.assertEqual([b], graph.related(c, hops=2, limit=1))
         self.assertEqual([("a", "b", 1), ("b", "a", 2), ("b", "c", 2)],
                          sorted((e.caller.name, e.target.name, e.line) for e in graph.edges))
+
     def test_resolves_call_sites_and_distinguishes_bare_references(self):
         for path, source, name in [
             ("x.py", "def total(): return 1\ndef render(): return total()", "total"),
@@ -141,6 +158,7 @@ class CodeContextTests(unittest.TestCase):
         a, b = index.lookup("total")
         self.assertEqual([3], [call.line for call in index.callers(a)])
         self.assertFalse(index.callers(b))
+
     def test_index_uses_matching_checkout_or_new_side_with_original_line_numbers(self):
         diff = added("x.py", "    def total(self):\n        return 3", 2)
         with tempfile.TemporaryDirectory() as root:
@@ -166,6 +184,7 @@ class CodeContextTests(unittest.TestCase):
             diff = added("../outside.py", "x = 1", 2) + "--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-def gone(): pass\n"
             index = SymbolIndex.build(diff, str(root))
             self.assertFalse(index.lookup("outside") or index.lookup("gone"))
+
     def test_declarations_have_scopes_and_one_based_lines(self):
         cases = [
             ("x.py", "class 订单:\n    def total(self):\n        return 3", "订单.total", 2, 3),

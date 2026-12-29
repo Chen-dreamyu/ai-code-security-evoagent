@@ -119,6 +119,7 @@ class BatchedServiceTests(unittest.TestCase):
         self.assertEqual(1, len(critics))
         self.assertNotIn("task_memory", critics[0]["change_overview"])
         self.assertIn("return cents / 100", json.dumps(critics[0]["joint_review"]))
+
     def setUp(self):
         handle, self.path = tempfile.mkstemp(suffix=".db")
         os.close(handle)

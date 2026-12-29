@@ -9,9 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTEXT_REVISIONS = ("65694f9", "6f1d83a")
 
 
-def replay_revision(revision):
+def replay_revision(revision, sample="--corpus"):
     with tempfile.TemporaryDirectory() as scratch:
         archive = subprocess.check_output([
             "git", "archive", "--format=zip", revision, "evoagent", "skills", "tests/agentic_fake.py",
@@ -22,7 +23,7 @@ def replay_revision(revision):
         script = Path(scratch, "tests/review_costs.py")
         script.write_bytes(Path(__file__).with_name("review_costs.py").read_bytes())
         return json.loads(subprocess.check_output(
-            [sys.executable, "-B", str(script), "--corpus"], cwd=scratch,
+            [sys.executable, "-B", str(script), sample], cwd=scratch,
         ))
 
 
@@ -42,6 +43,10 @@ def compare(before, after):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--linked"]:
+        print(json.dumps({r: replay_revision(r, "--linked") for r in CONTEXT_REVISIONS}, indent=2))
+        sys.exit(0)
+    revisions = CONTEXT_REVISIONS if sys.argv[1:] == ["--phase3"] else ("656e878", "79ab3a8")
     with ThreadPoolExecutor(max_workers=2) as pool:
-        paired = list(pool.map(replay_revision, ("656e878", "79ab3a8")))
+        paired = list(pool.map(replay_revision, revisions))
     print(json.dumps(compare(*paired), indent=2))

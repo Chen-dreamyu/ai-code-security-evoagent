@@ -27,6 +27,7 @@ class EvidenceTests(unittest.TestCase):
         client.complete_role("security", "", json.dumps(request), ExecutionLedger("agentic"), 500, 8000, False)
         self.assertEqual([{"diff": "current"}], seen)
         self.assertEqual(0, meter["reserved_tokens"])
+
     def test_pinned_id_survives_summary_and_fetches_original_slice_once(self):
         requests, reads = [], []
 
