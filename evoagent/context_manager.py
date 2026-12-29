@@ -298,7 +298,7 @@ class ContextManager:
         self, task: str, tools: Sequence[Dict[str, Any]], observations: Sequence[Dict[str, Any]],
         remaining_token_budget: int, remaining_time_seconds: int, system_prompt: str = "",
         max_output_tokens: int = 4000,
-        preserve_diff: bool = False,
+        preserve_diff: bool = False, pinned_evidence: Sequence[Dict[str, Any]] = (),
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         system_tokens = estimate_tokens(system_prompt)
         # 先扣除系统提示、预期输出与缓冲量，再确定可发送的输入上限。
@@ -328,6 +328,8 @@ class ContextManager:
                 "observation_policy": "semantic summaries plus recent sliding window",
             },
         }
+        if pinned_evidence:
+            managed["pinned_evidence"] = list(pinned_evidence)
         original_tokens = estimate_tokens(managed)
         if original_tokens > hard_input_limit and not preserve_diff:
             managed["task"] = self._compact_task(task, max(256, hard_input_limit - tools_tokens - observation_budget - 256))
@@ -341,6 +343,7 @@ class ContextManager:
                 managed["task"], max(192, hard_input_limit - tools_tokens - 320)
             )
         if estimate_tokens(managed) > hard_input_limit:
+            managed.pop("pinned_evidence", None)
             managed["context_policy"] = {"input_token_limit": hard_input_limit}
         stats = {
             "estimated_input_tokens_before": original_tokens,
@@ -380,7 +383,7 @@ class ContextManager:
             compact.pop(0)
             dropped += 1
         if estimate_tokens(compact) > budget and compact:
-            compact[0] = self._summarize_observation(compact[0], content_limit=160)
+            compact[0] = self._summarize_observation(values[-1], content_limit=160)
         if dropped:
             compact.insert(0, {
                 "kind": "observation_rollup", "dropped": dropped,
@@ -590,6 +593,9 @@ class ContextManager:
         item: Dict[str, Any], content_limit: int = 600,
     ) -> Dict[str, Any]:
         result = item.get("result")
+        if item.get("tool") == "recall_evidence" and item.get("ok"):
+            # The excerpt already has a hard length limit. Avoid duplicating it in shape + salient_text.
+            return dict(item)
         evidence_id = result.get("evidence_id", "") if isinstance(result, dict) else ""
         output = result.get("output") if isinstance(result, dict) else result
         if isinstance(output, dict):

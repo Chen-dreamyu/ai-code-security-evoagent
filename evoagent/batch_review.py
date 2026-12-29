@@ -192,6 +192,9 @@ class MeteredClient:
             estimated = token_bound(json.dumps([prompt, user], ensure_ascii=False))
             if estimated + 256 <= capacity:
                 break
+        if estimated + 256 > capacity and managed.pop("pinned_evidence", None):
+            user = json.dumps(managed, ensure_ascii=False)
+            estimated = token_bound(json.dumps([prompt, user], ensure_ascii=False))
         return user, estimated
 
 

@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .diff_parser import ParsedDiff
 from .context_manager import ContextManager
+from .evidence import recall_registry
 from .gates import FindingGate
 from .finding_identity import (
     RULE_CATALOG, canonical_identity, extract_declared_rule_ids,
@@ -179,12 +180,13 @@ class BoundedRole:
                         self.name, "working_memory_unavailable", error=str(exc)[:500],
                     )
             lossless = getattr(self.client, "lossless", False)
+            recall, pins = recall_registry(observations)
             managed, context_stats = self.context_manager.build_managed_context(
-                current_context, tools.catalog(), observations,
+                current_context, tools.catalog() + recall.catalog(), observations,
                 max(0, self.token_budget - used),
                 max(0, int(self.time_budget - elapsed)),
                 system_prompt=self.prompt, max_output_tokens=output_allowance,
-                preserve_diff=lossless,
+                preserve_diff=lossless, pinned_evidence=pins,
             )
             ledger.trace(
                 self.name, "context_prepared", step=step,
@@ -219,7 +221,8 @@ class BoundedRole:
             tool_name = str(action.get("tool", ""))
             arguments = action.get("arguments") or {}
             try:
-                value = tools.invoke(tool_name, arguments)
+                registry = recall if tool_name == "recall_evidence" else tools
+                value = registry.invoke(tool_name, arguments)
                 observation = {
                     "step": step, "tool": tool_name, "ok": True, "result": value,
                 }
