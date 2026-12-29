@@ -35,7 +35,7 @@ class TaskMemory:
                 if r.side == "+" and r.path == symbol["path"] and symbol["start"] <= r.line <= symbol["end"]]
         rows.sort(key=lambda r: (r.line != focus, not r.text.strip().startswith("return"),
                                  r.line != symbol["start"], r.line))
-        return [{"line": r.line, "text": r.text[:160]} for r in sorted(rows[:3], key=lambda r: r.line)]
+        return [{"batch": batch["id"], "line": r.line, "text": r.text[:160]} for r in rows[:3]]
 
     def joint_review(self, batch):
         pairs = []
@@ -50,8 +50,13 @@ class TaskMemory:
                          candidates[0])
             pair = {"current": local, "current_role": direction, "other": remote, "call_line": line,
                     "other_batch": other["id"]}
-            if other["id"] != batch["id"]:
-                pair["partial_added_lines"] = self._excerpt(other, remote, focus)
+            # Adaptive splitting can separate the declaration from its return statement.
+            # Bound the lookup to the focus, first and last matching child batches.
+            sources = {b["id"]: b for b in (other, candidates[0], candidates[-1]) if b["id"] != batch["id"]}
+            excerpts = [row for source in sources.values() for row in self._excerpt(source, remote, focus)]
+            if excerpts:
+                excerpts.sort(key=lambda r: (r["line"] != focus, not r["text"].strip().startswith("return")))
+                pair["partial_added_lines"] = sorted(excerpts[:3], key=lambda r: r["line"])
             if token_bound([*pairs, pair]) <= 620:
                 pairs.append(pair)
             if len(pairs) == 2:

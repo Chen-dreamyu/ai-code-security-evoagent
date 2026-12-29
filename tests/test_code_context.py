@@ -12,6 +12,46 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_related_batches_rebind_after_dynamic_split(self):
+        from evoagent.batch_review import BatchReview
+        from evoagent.review_planning import ReviewPlan
+        from evoagent.task_memory import TaskMemory
+        from review_costs import linked_diff
+
+        plan = ReviewPlan.create(linked_diff(), 1100, [], {}).to_dict()
+        self.assertEqual(1, len(plan["batches"]))
+        self.assertTrue(BatchReview._split_batch(plan, 0))
+        children = plan["batches"]
+        self.assertNotIn(1, [b["id"] for b in children])
+        second = children[-1]
+        first = next(b for b in children if "return cents / 100" in b["diff"])
+        memory = TaskMemory(plan)
+        pair, = memory.joint_review(second)
+        self.assertTrue(any(r["batch"] == first["id"] and "return cents / 100" in r["text"]
+                            for r in pair["partial_added_lines"]))
+        related = memory.for_batch(second, {first["id"]: {"findings": []}})
+        self.assertEqual(first["id"], related["task_memory"]["related_completed"][0]["batch"])
+
+    def test_java_and_go_link_across_files(self):
+        from evoagent.review_planning import ReviewPlan
+
+        for diff in [
+            added("A.java", "class A { int render(){return B.total();} }")
+            + added("B.java", "class B { static int total(){return 42;} }"),
+            added("a.go", "package shop\nfunc Render() int {return Total()}")
+            + added("b.go", "package shop\nfunc Total() int {return 42}"),
+        ]:
+            plan = ReviewPlan.create(diff, 1024, [], {}).to_dict()
+            link, = plan["links"]
+            self.assertNotEqual(link["caller"]["path"], link["target"]["path"])
+    def test_linked_cost_probe_counts_worker_inputs_with_both_functions(self):
+        from review_costs import measure_linked
+
+        result = measure_linked()
+        self.assertEqual("SUCCESS", result["state"])
+        self.assertEqual(2, result["completed"])
+        self.assertEqual(4, result["paired_worker_inputs"])
+        self.assertEqual(7, result["calls"])
     def test_symbol_tool_queries_the_multilingual_index_as_hints_only(self):
         from evoagent.gates import FindingGate
         from evoagent.repository_tools import RepositoryToolSuite

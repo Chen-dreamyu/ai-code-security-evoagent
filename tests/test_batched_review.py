@@ -86,12 +86,10 @@ class TwoBatchClient(FakeAgenticClient):
 
 class BatchedServiceTests(unittest.TestCase):
     def test_cross_file_contract_is_visible_to_workers_and_blind_critic(self):
+        from review_costs import linked_diff
+
         seen, critics = [], []
-        padding = "x" * 700
-        diff = ("--- a/price.py\n+++ b/price.py\n@@ -0,0 +1,3 @@\n+def total(cents):\n"
-                f"+    # {padding}\n+    return cents / 100\n"
-                "--- a/ui.py\n+++ b/ui.py\n@@ -0,0 +1,3 @@\n+def show(cents):\n"
-                f"+    # {padding}\n+    return total(cents) / 100\n")
+        diff = linked_diff()
 
         class Client(FakeAgenticClient):
             def complete_json(self, role, system, user, ledger=None, max_tokens=None):

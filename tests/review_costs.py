@@ -37,6 +37,7 @@ def samples():
 class EstimatedClient(FakeAgenticClient):
     def __init__(self):
         self.phases = Counter()
+        self.paired_worker_inputs = 0
         self.lock = Lock()
 
     def complete_json(self, role, system, user, ledger=None, max_tokens=None):
@@ -44,6 +45,10 @@ class EstimatedClient(FakeAgenticClient):
         result = super().complete_json(role, system, user, None, max_tokens)
         with self.lock:
             self.phases[task.get("phase") or role] += 1
+            if role in ("security", "correctness-reliability"):
+                code = json.dumps([task.get("diff"), task.get("joint_review")])
+                if "return cents / 100" in code and "return total(cents) / 100" in code:
+                    self.paired_worker_inputs += 1
         ledger.record_model(role, self.provider, self.model, {
             "input_tokens": estimate_tokens(system) + estimate_tokens(user),
             "output_tokens": estimate_tokens(json.dumps(result, ensure_ascii=False)),
@@ -51,7 +56,20 @@ class EstimatedClient(FakeAgenticClient):
         return result
 
 
-def measure(diff):
+def linked_diff():
+    padding = "x" * 700
+    diff = ("--- a/price.py\n+++ b/price.py\n@@ -0,0 +1,3 @@\n+def total(cents):\n"
+            f"+    # {padding}\n+    return cents / 100\n"
+            "--- a/ui.py\n+++ b/ui.py\n@@ -0,0 +1,3 @@\n+def show(cents):\n"
+            f"+    # {padding}\n+    return total(cents) / 100\n")
+    return diff
+
+
+def measure_linked():
+    return measure(linked_diff(), linked=True)
+
+
+def measure(diff, linked=False):
     with tempfile.TemporaryDirectory() as directory:
         settings = Settings(
             host="127.0.0.1", port=8080, db_path=str(Path(directory, "sample.db")),
@@ -59,6 +77,7 @@ def measure(diff):
             llm_base_url="", llm_api_key="", llm_model="", github_webhook_secret="",
             github_token="", auto_post_review=False, agent_token_budget=24000,
             review_task_token_budget=64000, skills_dir=str(ROOT / "skills"),
+            **({"context_diff_token_budget": 512} if linked else {}),
         )
         service = ReviewService(settings)
         try:
@@ -73,6 +92,7 @@ def measure(diff):
                 "completed": coverage["completed"], "batches": coverage["total"],
                 "findings": [f["rule_id"] for f in report["findings"]],
                 "phases": dict(service.chat_client.phases),
+                **({"paired_worker_inputs": service.chat_client.paired_worker_inputs} if linked else {}),
             }
         finally:
             service.queue.close()
@@ -110,7 +130,9 @@ def replay(cases):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--corpus"]:
+    if sys.argv[1:] == ["--linked"]:
+        output = measure_linked()
+    elif sys.argv[1:] == ["--corpus"]:
         with (ROOT / "evaluation_data/pr_diff_100.jsonl").open(encoding="utf-8") as handle:
             output = replay([json.loads(line) for line in handle if line.strip()])
     else:
