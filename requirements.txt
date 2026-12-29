@@ -9,3 +9,8 @@ opentelemetry-sdk>=1.24,<2
 opentelemetry-exporter-otlp-proto-http>=1.24,<2
 # 解析 SKILL.md 的 YAML frontmatter 元数据。
 PyYAML>=5.4,<7
+# Static code context. No runtime grammar downloads.
+tree-sitter==0.25.2
+tree-sitter-java==0.23.5
+tree-sitter-go==0.25.0
+tree-sitter-python==0.25.0
