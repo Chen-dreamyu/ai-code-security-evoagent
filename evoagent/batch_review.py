@@ -3,9 +3,10 @@
 import hashlib
 import json
 from copy import copy
-from threading import Condition
+from threading import Condition, Lock
 
 from .gates import GateResult
+from .code_context import SymbolIndex
 from .harness import ReviewHarness
 from .llm import ModelResponseError
 from .models import ReviewReport, TaskState, TraceEvent
@@ -233,7 +234,18 @@ class BatchReview:
         reviewer = None
         budget = snapshot.get("task_budget", self.budget) + int(task["input"].get("additional_budget_tokens", 0))
 
+        symbols = None
+        symbol_lock = Lock()
+
+        def task_symbols():
+            nonlocal symbols
+            with symbol_lock:
+                if symbols is None:
+                    symbols = SymbolIndex.build(diff, task["input"].get("repository_root", ""))
+                return symbols
+
         def configure_client(reviewer, overview):
+            reviewer.symbol_provider = task_symbols
             reviewer.client = MeteredClient(
                 reviewer.client, reviewer.context_manager, overview, meter, budget,
                 lambda value: self._save(task_id, METER, value),
@@ -250,7 +262,8 @@ class BatchReview:
                 raise ReviewConflict("The stored Diff no longer matches the task fingerprint")
             if not plan:
                 self.store.transition(task_id, self._event(task, TaskState.PLANNING, "Planning Diff batches"))
-                plan = ReviewPlan.create(diff, snapshot["batch_tokens"], snapshot["roles"], task["input"]).to_dict()
+                plan = ReviewPlan.create(diff, snapshot["batch_tokens"], snapshot["roles"], task["input"],
+                                         symbols=task_symbols()).to_dict()
                 self._save(task_id, PLAN, plan)
             self.store.transition(task_id, self._event(task, TaskState.EXECUTING, "Reviewing planned batches"))
             overview = {

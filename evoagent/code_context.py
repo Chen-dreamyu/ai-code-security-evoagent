@@ -135,6 +135,24 @@ class SymbolIndex:
     def callers(self, symbol):
         return tuple(site for site in self.references(symbol) if site.call)
 
+    def describe(self, name):
+        targets = [s for s in self.lookup(name.split(".")[-1]) if "." not in name or s.name == name]
+        selected = set(targets[:100])
+        callers, callees, references = [], [], []
+        for target, sites in self.incoming.items():
+            for site in sites:
+                if target in selected:
+                    items = callers if site.call else references
+                    if len(items) < 100:
+                        items.append({"path": site.owner.path, "line": site.line, "symbol": site.owner.name})
+                if site.call and site.owner in selected and len(callees) < 100:
+                    callees.append({"path": site.owner.path, "line": site.line, "symbol": target.name,
+                                    "target_path": target.path, "target_line": target.start})
+        return {"symbol": name, "resolution": "heuristic", "partial": bool(self.partial or self.truncated),
+                "definitions": [{"path": s.path, "line": s.start, "end": s.end, "kind": s.kind, "name": s.name}
+                                for s in targets[:100]],
+                "callers": callers, "callees": callees, "references": references}
+
     def _resolve(self):
         # These are candidate edges, not compiler-verified dispatch.
         for site in self.sites:
@@ -181,11 +199,11 @@ class SymbolIndex:
 
         index = cls()
         changed, excluded = defaultdict(list), set()
-        for row in parse_changes(diff)[0]:
+        for row in (parse_changes(diff)[0] if diff else ()):
             excluded.add(row.old_path)
             if row.side != "-" and PurePosixPath(row.new_path).suffix in LANGUAGES:
                 changed[row.new_path].append(row)
-        if not changed:
+        if not changed and not root:
             return index
         suite = RepositoryToolSuite(root, "", None)
         extra = sorted(p for p in suite._files() if p not in excluded and p not in changed

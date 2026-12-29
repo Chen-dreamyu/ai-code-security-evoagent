@@ -55,6 +55,7 @@ class RepositoryToolSuite:
         self.parsed = parsed
         self.ledger = ledger
         self.test_command = test_command
+        self.symbol_provider = None
 
     # 表示本次审查是否有可访问的本地仓库目录。
     @property
@@ -152,46 +153,15 @@ class RepositoryToolSuite:
         )
         return _evidence("changed_line", payload)
 
-    # 用 Python AST 查找符号定义、调用者和被调用者，形成局部调用关系线索。
     def symbol(self, name: str) -> dict:
+        from .code_context import SymbolIndex
+
         name = str(name).strip()
         if not name:
             raise ValueError("symbol name is required")
-        definitions, callers, callees = [], [], []
-        for relative in self._files():
-            if not relative.endswith(".py"):
-                continue
-            try:
-                target = self._safe_path(relative)
-                source = Path(target).read_text(encoding="utf-8", errors="replace")
-                tree = ast.parse(source, filename=relative)
-            except (OSError, SyntaxError):
-                continue
-            for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name:
-                    definitions.append({"path": relative, "line": node.lineno, "kind": type(node).__name__})
-                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        for child in ast.walk(node):
-                            if isinstance(child, ast.Call):
-                                called = (
-                                    child.func.id if isinstance(child.func, ast.Name)
-                                    else child.func.attr if isinstance(child.func, ast.Attribute) else ""
-                                )
-                                if called:
-                                    callees.append({"path": relative, "line": child.lineno, "symbol": called})
-                if isinstance(node, ast.Call):
-                    called = (
-                        node.func.id if isinstance(node.func, ast.Name)
-                        else node.func.attr if isinstance(node.func, ast.Attribute) else ""
-                    )
-                    if called == name:
-                        callers.append({"path": relative, "line": node.lineno})
-            if len(definitions) + len(callers) > 300:
-                break
-        return _evidence("symbol", {
-            "symbol": name, "definitions": definitions[:100],
-            "callers": callers[:100], "callees": callees[:100],
-        })
+        index = self.symbol_provider() if self.symbol_provider else SymbolIndex.build(self.diff, self.root)
+        # A guessed call target is a navigation hint, not strong evidence for release.
+        return _evidence("symbol_hint", index.describe(name))
 
     # 依据源码文件名或符号名匹配测试路径，并按相关度排序。
     def locate_tests(self, path: str = "", symbol: str = "") -> dict:
@@ -392,7 +362,7 @@ class RepositoryToolSuite:
                 self.changed_line,
             ),
             "symbol": (
-                "Find a symbol definition, callers and callees.",
+                "Find Python/Java/Go definitions and heuristic calls. Verify hints against code.",
                 {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False},
                 self.symbol,
             ),

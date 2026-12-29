@@ -12,6 +12,21 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_symbol_tool_queries_the_multilingual_index_as_hints_only(self):
+        from evoagent.gates import FindingGate
+        from evoagent.repository_tools import RepositoryToolSuite
+
+        diff = (added("Price.java", "class Price { static int total(){return 42;} }")
+                + added("UI.java", "class UI { int render(){return Price.total();} }")
+                + added("x.go", "package x\nfunc Total() int {return 42}"))
+        suite = RepositoryToolSuite("", diff, None)
+        tools = suite.registry("security", {"symbol"})
+        result = tools.invoke("symbol", {"name": "Price.total"})
+        self.assertNotIn(result["tool"], FindingGate.STRONG_EVIDENCE_TOOLS)
+        self.assertEqual("UI.java", result["output"]["callers"][0]["path"])
+        self.assertEqual("Price.total", suite.symbol("render")["output"]["callees"][0]["symbol"])
+        self.assertEqual("x.go", suite.symbol("Total")["output"]["definitions"][0]["path"])
+        self.assertFalse(suite.registry("security", set()).names())
     def test_task_memory_rebuilds_from_completed_linked_batches_only(self):
         import json
         from evoagent.review_planning import ReviewPlan

@@ -65,9 +65,9 @@ class ReviewPlan:
     links: list = field(default_factory=list)
 
     @classmethod
-    def create(cls, diff, limit, roles, options):
+    def create(cls, diff, limit, roles, options, *, symbols=None):
         root = options.get("repository_root", "")
-        layout = SemanticLayout(SymbolIndex.build(diff, root))
+        layout = SemanticLayout(symbols or SymbolIndex.build(diff, root))
         batches, metadata = plan_batches(diff, limit, root, layout)
         RiskAnalyzer.prioritize(diff, batches)
         default_roles = {"lead", "security", "correctness-reliability", "critic"}
