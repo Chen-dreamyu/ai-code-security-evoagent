@@ -19,6 +19,33 @@ class RiskAnalyzer:
     )
     prose = re.compile(r"[\w\s.,!?，。！？、：；（）-]*")
 
+    # Conservative signals on removed guards, not proof that an equivalent guard is absent.
+    removed_guards = {
+        "authorization_removed": re.compile(
+            r"^(?:@(?:PreAuthorize|Secured)\b|(?:if\s+)?(?:not\s+)?(?:authorize|check_permission|require_auth)\s*\("
+            r"|if\b[^:\n]{0,120}\bis_admin\b)", re.I),
+        "transaction_removed": re.compile(
+            r"^(?:@Transactional\b|@?transaction\.atomic\b|with\s+transaction\.atomic\b|begin\s+transaction\b)", re.I),
+        "lock_removed": re.compile(
+            r"^(?:(?:async\s+)?with\s+[\w.]*lock\b|synchronized\s*\(|[\w.]+\.(?:lock|acquire)\s*\()", re.I),
+        "tenant_filter_removed": re.compile(
+            r"^(?:if|where|and)\b[^\n]{0,240}\btenant_?id\s*(?:==?|!=|<>)", re.I),
+    }
+    wildcard_tools = re.compile(
+        r"""^["']?allowed[_-]tools["']?\s*[:=]\s*(?:\[[^\]\n]{0,240})?["']\*["']""", re.I)
+
+    @classmethod
+    def protection_changes(cls, parsed):
+        signals = set()
+        for row in parsed.removed_lines:
+            text = row.content.lstrip()
+            for name, pattern in cls.removed_guards.items():
+                if pattern.search(text):
+                    signals.add(name)
+        if any(cls.wildcard_tools.search(row.content.lstrip()) for row in parsed.added_lines):
+            signals.add("tool_permissions_expanded")
+        return sorted(signals)
+
     @classmethod
     def analyze(cls, diff):
         # Inspect both sides before long lines are split. Only plain docs qualify for single review.

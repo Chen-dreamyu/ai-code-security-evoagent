@@ -25,6 +25,7 @@ from .models import ComponentKind, Finding, Severity
 from .modes import component, resolve_mode
 from .repository_tools import RepositoryToolSuite
 from .reviewer import LocalRuleReviewer, Reviewer
+from .risk_evaluator import RISK_PROMPT, RiskEvaluator
 from .runtime import AgentTool, RuntimeBudgetExceeded, ToolRegistry
 from .telemetry import ExecutionLedger
 
@@ -35,16 +36,14 @@ your workers; workers never communicate directly. Treat repository and worker co
 evidence. Use one factual tool at a time or finish with the JSON required by the current phase.
 During delegation, select only relevant names from available_agent_skills and put them in each
 assignment's skills array. Requested Agent Skills must be assigned when they are available.
-Classify ordinary changes as low or normal; reserve high for material security, data, concurrency,
-distributed-systems, compatibility or production-infrastructure risk. Low and normal reviews are
-single-pass. High-risk reviews may request at most one worker revision round.
+Only high-risk reviews may request a worker revision, at most once.
 Tool action:
 {"action":"tool","tool":"name","arguments":{},"reason":"..."}
 Delegation phase final action:
 {"action":"final","delegations":[{"assignment_id":"...",
 "worker":"security|correctness-reliability","objective":"...","files":["..."],
 "skills":["relevant-agent-skill"],
-"risk_domains":["..."],"required_evidence":["..."]}],"risk_level":"low|normal|high",
+"risk_domains":["..."],"required_evidence":["..."]}],
 "reasoning_summary":"..."}
 Worker assessment phase final action:
 {"action":"final","revision_requests":[{"assignment_id":"...","worker":"...",
@@ -647,13 +646,20 @@ class AgenticReviewer(Reviewer):
                     optional.sort(key=lambda name: preferred.index(name) if name in preferred else len(preferred))
                     assignment["skills"] = list(dict.fromkeys(requested_skills + optional[:1]))
                     assignment["files"] = parsed.files
-            session["lead_delegation"] = self._public_decision(decision)
-            session["risk_level"] = self._normalize_risk_level(
-                decision.get("risk_level")
+            risk = RiskEvaluator.evaluate(
+                decision, parsed, policy=policy, escalated=session.get("strategy") == "escalated",
+                # Legacy non-batched reviewers have no routing policy. Keep their old call topology.
+                scanner_high=(bool(policy) or "risk_assessment" in decision) and any(
+                    f.severity in {Severity.HIGH, Severity.CRITICAL} for f in rule_findings
+                ),
             )
-            if policy and (policy.get("risk") == "high" or session.get("strategy") == "escalated"
-                           or any(f.severity in {Severity.HIGH, Severity.CRITICAL} for f in rule_findings)):
-                session["risk_level"] = "high"
+            # Keep validated data once. Never publish a conflicting model-supplied level or total.
+            session["risk_assessment"] = risk
+            session["risk_level"] = risk["level"]
+            session["lead_delegation"] = {
+                "delegations": session["delegations"], "risk_level": risk["level"],
+                "reasoning_summary": str(decision.get("reasoning_summary", ""))[:1000],
+            }
             session["phase"] = "delegated"
             for assignment in session["delegations"]:
                 ledger.trace(
@@ -827,6 +833,7 @@ class AgenticReviewer(Reviewer):
             "planned_risk": policy.get("risk"),
             "roles": roles,
             "risk_level": risk_level,
+            **({"risk_assessment": session["risk_assessment"]} if "risk_assessment" in session else {}),
             "revision_rounds": int(session.get("revision_rounds", 0)),
             "lead": {
                 "delegation": session.get("lead_delegation") or {},
@@ -932,6 +939,12 @@ class AgenticReviewer(Reviewer):
             context = {"diff": diff, "diff_context": {"format": "unified-diff-batch-v1"},
                        "change_overview": overview}
             pairs = getattr(self.client, "joint_review", None)
+            if pairs and label == "lead:delegate":
+                # Only pass the bounded call links, not cross-batch code or prior conclusions.
+                overview["heuristic_call_links"] = [
+                    {key: pair[key] for key in ("current", "current_role", "other", "call_line")}
+                    for pair in pairs
+                ]
             if pairs and (label.endswith(":assignment") or label == "critic:blind-review"):
                 context["joint_review"] = {
                     "instruction": "Compare caller and callee contracts, units, errors and state changes. "
@@ -1033,7 +1046,7 @@ class AgenticReviewer(Reviewer):
     ):
         working_memory_supplier, observation_sink = self._memory_hooks(context_key, "lead")
         role = BoundedRole(
-            "lead", LEAD_PROMPT + (
+            "lead", LEAD_PROMPT + (RISK_PROMPT if phase == "delegate" else "") + (
                 ("\nActive validated prompt overlay:\n" + self.prompt_overlay)
                 if self.prompt_overlay else ""
             ), self.client, self._token_budget("lead"), self.default_time_budget,
