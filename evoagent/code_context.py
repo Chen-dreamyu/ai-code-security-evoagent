@@ -216,3 +216,40 @@ class SymbolIndex:
                     index.by_file[path].append(symbol)
                     index.by_name[symbol.name.split(".")[-1]].append(symbol)
         return index._resolve()
+
+
+@dataclass(frozen=True)
+class Edge:
+    caller: Symbol
+    target: Symbol
+    line: int
+
+
+class DependencyGraph:
+    """Directed call sites with a bounded bidirectional impact query."""
+    def __init__(self, index):
+        self.edges = []
+        self.neighbors = defaultdict(dict)
+        for target, sites in index.incoming.items():
+            for site in sites:
+                if not site.call or site.owner == target:
+                    continue
+                self.edges.append(Edge(site.owner, target, site.line))
+                self.neighbors[site.owner][target] = None
+                self.neighbors[target][site.owner] = None
+
+    def related(self, symbol, hops=1, limit=8):
+        seen, frontier, result = {symbol}, [symbol], []
+        for _ in range(min(3, hops)):
+            following = []
+            for current in frontier:
+                for other in self.neighbors.get(current, ()):
+                    if other in seen:
+                        continue
+                    if len(result) >= min(limit, 32):
+                        return result
+                    following.append(other)
+                    seen.add(other)
+                    result.append(other)
+            frontier = following
+        return result

@@ -12,6 +12,17 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_graph_traverses_both_directions_without_revisiting_cycles(self):
+        from evoagent.code_context import DependencyGraph
+
+        index = SymbolIndex.build(added("prices.py", "def a(): return b()\ndef b(): return a() + c()\ndef c(): return 1"))
+        graph = DependencyGraph(index)
+        a, b, c = (index.lookup(name)[0] for name in "abc")
+        self.assertEqual([b], graph.related(a))
+        self.assertEqual([b, c], graph.related(a, hops=2))
+        self.assertEqual([b], graph.related(c, hops=2, limit=1))
+        self.assertEqual([("a", "b", 1), ("b", "a", 2), ("b", "c", 2)],
+                         sorted((e.caller.name, e.target.name, e.line) for e in graph.edges))
     def test_resolves_call_sites_and_distinguishes_bare_references(self):
         for path, source, name in [
             ("x.py", "def total(): return 1\ndef render(): return total()", "total"),
