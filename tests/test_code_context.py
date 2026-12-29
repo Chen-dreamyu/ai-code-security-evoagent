@@ -12,6 +12,29 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_resolves_call_sites_and_distinguishes_bare_references(self):
+        for path, source, name in [
+            ("x.py", "def total(): return 1\ndef render(): return total()", "total"),
+            ("X.java", "class X {int total(){return 1;} int show(){return total();}}", "total"),
+            ("x.go", "package x\nfunc Total() int { return 1 }\nfunc Show() int { return Total() }", "Total"),
+        ]:
+            index = SymbolIndex.build(added(path, source))
+            target, = index.lookup(name)
+            call, = index.callers(target)
+            self.assertEqual(path, call.owner.path)
+            self.assertEqual(len(source.splitlines()), call.line)
+        source = "def total(): pass\ndef use():\n    # total()\n    text='total()'\n    return map(total, [])"
+        index = SymbolIndex.build(added("x.py", source))
+        target, = index.lookup("total")
+        self.assertFalse(index.callers(target))
+        self.assertEqual([5], [s.line for s in index.references(target)])
+
+    def test_resolves_module_qualifier_but_skips_ambiguous_calls(self):
+        diff = added("a.py", "def total(): pass") + added("b.py", "def total(): pass")
+        index = SymbolIndex.build(diff + added("c.py", "def use():\n    total()\n    a.total()"))
+        a, b = index.lookup("total")
+        self.assertEqual([3], [call.line for call in index.callers(a)])
+        self.assertFalse(index.callers(b))
     def test_index_uses_matching_checkout_or_new_side_with_original_line_numbers(self):
         diff = added("x.py", "    def total(self):\n        return 3", 2)
         with tempfile.TemporaryDirectory() as root:

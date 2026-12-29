@@ -26,12 +26,47 @@ class Symbol:
     kind: str
     start: int
     end: int
+    column: int = 0
+
+
+@dataclass(frozen=True)
+class Site:
+    owner: Symbol
+    name: str
+    qualifier: str
+    line: int
+    call: bool
 
 
 @dataclass(frozen=True)
 class Syntax:
     symbols: tuple = ()
     partial: bool = False
+    sites: tuple = ()
+
+
+def _site(node, owner, offset):
+    """Only simple identifier reads and named calls, never matches inside text."""
+    parent = node.parent
+    if parent.child_by_field_name("name") == node and parent.type != "method_invocation":
+        return None
+    qualifier = ""
+    if parent.type == "method_invocation" and parent.child_by_field_name("name") == node:
+        obj = parent.child_by_field_name("object")
+        qualifier = obj.text.decode() if obj and obj.type == "identifier" else ""
+        call = True
+    else:
+        expr = node
+        if parent.type in ("attribute", "selector_expression"):
+            if parent.named_children[-1] != node:
+                return None
+            expr = parent
+            qualifier = parent.named_children[0].text.decode() if parent.named_children[0].type == "identifier" else ""
+        call = (expr.parent.type in ("call", "call_expression")
+                and expr.parent.child_by_field_name("function") == expr)
+        if not call and parent.type not in ("argument_list", "return_statement", "expression_list"):
+            return None
+    return Site(owner, node.text.decode(), qualifier[:128], offset + node.start_point.row + 1, call)
 
 
 @lru_cache(maxsize=3)
@@ -56,19 +91,26 @@ def parse_source(path, source, offset=0):
         return Syntax(partial=True)
     root = Parser(_grammar(language)).parse(data).root_node
     symbols = []
-    stack = [(root, "")]
+    sites = []
+    stack = [(root, None)]
     while stack:
-        node, scope = stack.pop()
+        node, owner = stack.pop()
         if node.type in DECLARATIONS:
             name = node.child_by_field_name("name")
             if name and not name.is_missing:
+                scope = owner.name if owner else ""
                 scope = ".".join(filter(None, [scope, _receiver(node), name.text.decode()]))
                 if len(scope) > 256 or len(symbols) >= 1024:
-                    return Syntax(tuple(symbols), True)
-                symbols.append(Symbol(path, scope, node.type, node.start_point.row + offset + 1,
-                                      node.end_point.row + offset + 1))
-        stack.extend((child, scope) for child in reversed(node.named_children))
-    return Syntax(tuple(symbols), root.has_error)
+                    return Syntax(tuple(symbols), True, tuple(sites))
+                owner = Symbol(path, scope, node.type, node.start_point.row + offset + 1,
+                               node.end_point.row + offset + 1, node.start_point.column)
+                symbols.append(owner)
+        elif owner and node.type in ("identifier", "field_identifier") and node.end_byte - node.start_byte <= 256:
+            site = _site(node, owner, offset)
+            if site and len(sites) < 2048:
+                sites.append(site)
+        stack.extend((child, owner) for child in reversed(node.named_children))
+    return Syntax(tuple(symbols), root.has_error or len(sites) >= 2048, tuple(sites))
 
 
 class SymbolIndex:
@@ -76,6 +118,8 @@ class SymbolIndex:
     def __init__(self):
         self.by_file = defaultdict(list)
         self.by_name = defaultdict(list)
+        self.sites = []
+        self.incoming = defaultdict(list)
         self.partial = set()
         self.truncated = False
 
@@ -84,6 +128,34 @@ class SymbolIndex:
 
     def lookup(self, name):
         return tuple(self.by_name.get(name, ()))
+
+    def references(self, symbol):
+        return tuple(self.incoming.get(symbol, ()))
+
+    def callers(self, symbol):
+        return tuple(site for site in self.references(symbol) if site.call)
+
+    def _resolve(self):
+        # These are candidate edges, not compiler-verified dispatch.
+        for site in self.sites:
+            choices = self.by_name.get(site.name, ())
+            if not choices or len(choices) > 32:
+                continue
+            ext = PurePosixPath(site.owner.path).suffix
+            choices = [s for s in choices if s.path.endswith(ext)]
+            if site.qualifier and site.qualifier not in ("self", "this", "cls"):
+                matches = [s for s in choices if site.qualifier in
+                           (s.name.rpartition(".")[0], PurePosixPath(s.path).stem,
+                            PurePosixPath(s.path).parent.name)]
+                choices = matches or (choices if ext == ".go" else [])
+            else:
+                local = [s for s in choices if s.path == site.owner.path]
+                scoped = [s for s in local if s.name.rpartition(".")[0] == site.owner.name.rpartition(".")[0]]
+                choices = scoped or local or choices
+            if len(choices) == 1:
+                self.incoming[choices[0]].append(site)
+        self.sites.clear()
+        return self
 
     @staticmethod
     def _checkout(suite, path, rows):
@@ -135,11 +207,12 @@ class SymbolIndex:
                 fragments -= 1
                 if remaining < 0 or fragments < 0:
                     index.truncated = True
-                    return index
+                    return index._resolve()
                 parsed = parse_source(path, body, offset)
+                index.sites.extend(parsed.sites)
                 if parsed.partial:
                     index.partial.add(path)
                 for symbol in parsed.symbols:
                     index.by_file[path].append(symbol)
                     index.by_name[symbol.name.split(".")[-1]].append(symbol)
-        return index
+        return index._resolve()
