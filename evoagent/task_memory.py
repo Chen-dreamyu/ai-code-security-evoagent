@@ -1,7 +1,7 @@
 """Task-local views over the saved plan and completed batch checkpoints."""
 from collections import defaultdict
 
-from .review_batches import token_bound
+from .review_batches import parse_changes, token_bound
 
 
 def touches(batch, symbol):
@@ -27,6 +27,36 @@ class TaskMemory:
             for direction, local, remote, line in self.links.get(path, ()):
                 if touches(batch, local):
                     yield direction, local, remote, line
+
+    @staticmethod
+    def _excerpt(batch, symbol, focus):
+        # Only new lines from this PR. Never read arbitrary checkout files into prompts.
+        rows = [r for r in parse_changes(batch["diff"])[0]
+                if r.side == "+" and r.path == symbol["path"] and symbol["start"] <= r.line <= symbol["end"]]
+        rows.sort(key=lambda r: (r.line != focus, not r.text.strip().startswith("return"),
+                                 r.line != symbol["start"], r.line))
+        return [{"line": r.line, "text": r.text[:160]} for r in sorted(rows[:3], key=lambda r: r.line)]
+
+    def joint_review(self, batch):
+        pairs = []
+        for direction, local, remote, line in self.connections(batch):
+            if local["path"] == remote["path"]:
+                continue
+            focus = line if direction == "target" else remote["start"]
+            candidates = [b for b in self.by_path[remote["path"]] if touches(b, remote)]
+            if not candidates:
+                continue
+            other = next((b for b in candidates if touches(b, {**remote, "start": focus, "end": focus})),
+                         candidates[0])
+            pair = {"current": local, "current_role": direction, "other": remote, "call_line": line,
+                    "other_batch": other["id"]}
+            if other["id"] != batch["id"]:
+                pair["partial_added_lines"] = self._excerpt(other, remote, focus)
+            if token_bound([*pairs, pair]) <= 620:
+                pairs.append(pair)
+            if len(pairs) == 2:
+                break
+        return pairs
 
     def for_batch(self, batch, done):
         if not done:

@@ -85,6 +85,42 @@ class TwoBatchClient(FakeAgenticClient):
 
 
 class BatchedServiceTests(unittest.TestCase):
+    def test_cross_file_contract_is_visible_to_workers_and_blind_critic(self):
+        seen, critics = [], []
+        padding = "x" * 700
+        diff = ("--- a/price.py\n+++ b/price.py\n@@ -0,0 +1,3 @@\n+def total(cents):\n"
+                f"+    # {padding}\n+    return cents / 100\n"
+                "--- a/ui.py\n+++ b/ui.py\n@@ -0,0 +1,3 @@\n+def show(cents):\n"
+                f"+    # {padding}\n+    return total(cents) / 100\n")
+
+        class Client(FakeAgenticClient):
+            def complete_json(self, role, system, user, ledger=None, max_tokens=None):
+                task = json.loads(json.loads(user)["task"])
+                action = super().complete_json(role, system, user, ledger, max_tokens)
+                if role == "critic":
+                    critics.append(task)
+                if role == "correctness-reliability":
+                    seen.append(task)
+                    if "ui.py" in task["changed_files"] and "return cents / 100" in json.dumps(task.get("joint_review")):
+                        action["findings"] = [{
+                            "rule_id": "COR-INVARIANT", "severity": "medium", "path": path, "line": 3,
+                            "title": "Repeated conversion", "explanation": "Both functions divide by 100",
+                            "evidence": "return total(cents) / 100",
+                        } for path in ("ui.py", "price.py")]
+                return action
+
+        service = self.create_service(context_diff_token_budget=512)
+        service.chat_client = Client()
+        result = service.create_review("org/repo", diff)
+        self.assertEqual("SUCCESS", result["state"])
+        self.assertEqual(2, len(seen))
+        self.assertIn("return total(cents) / 100", json.dumps(seen[0].get("joint_review")))
+        self.assertNotIn("task_memory", seen[0]["change_overview"])
+        self.assertIn("task_memory", seen[1]["change_overview"])
+        self.assertEqual(["ui.py"], [f["path"] for f in result["report"]["findings"]])
+        self.assertEqual(1, len(critics))
+        self.assertNotIn("task_memory", critics[0]["change_overview"])
+        self.assertIn("return cents / 100", json.dumps(critics[0]["joint_review"]))
     def setUp(self):
         handle, self.path = tempfile.mkstemp(suffix=".db")
         os.close(handle)

@@ -178,7 +178,7 @@ class MeteredClient:
     def _fit_auxiliary(prompt, user, capacity):
         managed = json.loads(user)
         task = json.loads(managed["task"])
-        for key in (None, "working_memory", "recalled_memory", "change_overview", "worker_results"):
+        for key in (None, "working_memory", "recalled_memory", "change_overview", "joint_review", "worker_results"):
             if key and (key != "worker_results" or "candidate_findings" in task):
                 task.pop(key, None)
             managed["task"] = json.dumps(task, ensure_ascii=False)
@@ -299,6 +299,7 @@ class BatchReview:
                                            **memory.for_batch(batch, done),
                                            "structural_signals": batch.get("structural_signals", [])})
                 allocation = allocator.allocate(batch, budget - meter["charged_tokens"])
+                reviewer.client.joint_review = memory.joint_review(batch)
                 reviewer.client.allocation = allocation
                 reviewer.client.review_policy = {
                     k: batch[k] for k in ("risk", "risk_signals", "strategy", "workers") if k in batch
