@@ -253,3 +253,57 @@ class DependencyGraph:
                     result.append(other)
             frontier = following
         return result
+
+
+class SemanticLayout:
+    """Prefer adjacent related hunks. Only compact, changed-symbol links are checkpointed."""
+    def __init__(self, index):
+        self.index = index
+        self.graph = DependencyGraph(index)
+        self.links = []
+        self.starts = {(s.path, s.start) for symbols in index.by_file.values() for s in symbols}
+
+    def ordered(self, groups):
+        from collections import deque
+
+        by_id = {group[0].hunk: group for group in groups}
+        hunks = defaultdict(dict)
+        for key, rows in by_id.items():
+            for row in rows:
+                if row.side == "+":
+                    symbol = self.index.at(row.path, row.line)
+                    if symbol:
+                        hunks[symbol][key] = None
+        adjacent = defaultdict(dict)
+        for edge in self.graph.edges:
+            if edge.caller not in hunks or edge.target not in hunks:
+                continue
+            # Join through a representative hunk to avoid a Cartesian product.
+            left, right = next(iter(hunks[edge.caller])), next(iter(hunks[edge.target]))
+            adjacent[left][right] = adjacent[right][left] = None
+            self.links.append({"caller": self._location(edge.caller), "target": self._location(edge.target),
+                               "line": edge.line, "resolution": "heuristic"})
+            if len(self.links) >= 256:
+                break
+        for ids in hunks.values():
+            first = next(iter(ids))
+            for key in ids:
+                if first != key:
+                    adjacent[first][key] = adjacent[key][first] = None
+        seen = set()
+        for key in by_id:
+            if key in seen:
+                continue
+            queue = deque([key])
+            seen.add(key)
+            while queue:
+                current = queue.popleft()
+                yield by_id[current]
+                for other in adjacent[current]:
+                    if other not in seen:
+                        seen.add(other)
+                        queue.append(other)
+
+    def _location(self, symbol):
+        return {"path": symbol.path, "name": symbol.name, "start": symbol.start, "end": symbol.end,
+                "partial": symbol.path in self.index.partial or self.index.truncated}

@@ -1,9 +1,10 @@
 """Local review planning. Risk signals select depth, never assert a defect."""
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .context_manager import RISK_SIGNALS
+from .code_context import SemanticLayout, SymbolIndex
 from .review_batches import parse_changes, plan_batches, token_bound
 
 
@@ -61,10 +62,13 @@ class ReviewPlan:
     """A versioned, serializable plan. Existing in-flight plans keep their original batches."""
     batches: list
     metadata: list
+    links: list = field(default_factory=list)
 
     @classmethod
     def create(cls, diff, limit, roles, options):
-        batches, metadata = plan_batches(diff, limit, options.get("repository_root", ""))
+        root = options.get("repository_root", "")
+        layout = SemanticLayout(SymbolIndex.build(diff, root))
+        batches, metadata = plan_batches(diff, limit, root, layout)
         RiskAnalyzer.prioritize(diff, batches)
         default_roles = {"lead", "security", "correctness-reliability", "critic"}
         automatic = (not options.get("enabled_agents") and not options.get("enabled_skills")
@@ -81,14 +85,15 @@ class ReviewPlan:
                 calls += 2 + int("critic" in roles)
             batch["estimated_calls"] = calls
             cls.estimate_tokens(batch)
-        return cls(batches, metadata)
+        return cls(batches, metadata, layout.links)
 
     @staticmethod
     def estimate_tokens(batch):
         batch["estimated_tokens"] = batch["estimated_calls"] * (3000 + token_bound(batch["diff"]))
 
     def to_dict(self):
-        return {"version": 1, "batches": self.batches, "metadata": self.metadata}
+        return {"version": 1, "batches": self.batches, "metadata": self.metadata,
+                **({"links": self.links} if self.links else {})}
 
 
 class BudgetAllocator:

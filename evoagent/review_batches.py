@@ -127,7 +127,7 @@ def _render(rows):
     ]) + "\n"
 
 
-def plan_batches(diff, limit, repository_root=""):
+def plan_batches(diff, limit, repository_root="", layout=None):
     from dataclasses import replace
     from itertools import groupby
 
@@ -166,7 +166,20 @@ def plan_batches(diff, limit, repository_root=""):
         pending.append(part)
         pending_tokens += cost
 
-    for _, group in groupby(rows, key=lambda row: row.hunk):
+    def units():
+        groups = (list(g) for _, g in groupby(rows, key=lambda row: row.hunk))
+        for group in (layout.ordered(groups) if layout else groups):
+            if not layout or token_bound(_render(group)) <= limit:
+                yield group
+                continue
+            start = 0
+            for i, row in enumerate(group):
+                if i and row.side != "-" and (row.path, row.line) in layout.starts:
+                    yield group[start:i]
+                    start = i
+            yield group[start:]
+
+    for group in units():
         part = []
         for row in group:
             if token_bound(_render([*part, row])) <= limit:

@@ -12,6 +12,28 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_plan_packs_linked_hunks_before_unrelated_code_without_losing_lines(self):
+        from evoagent.review_planning import ReviewPlan
+        from evoagent.review_batches import parse_changes, token_bound
+
+        diff = (added("ui.py", "def show(): return total()") + added("z.py", "def other(): return 0")
+                + added("cost.py", "def total(): return 100"))
+        plan = ReviewPlan.create(diff, 153, [], {}).to_dict()
+        self.assertEqual(["ui.py", "cost.py"], plan["batches"][0]["files"])
+        self.assertEqual([1, 3], [r["hunk"] for r in plan["batches"][0]["ranges"]])
+        self.assertEqual("total", plan["links"][0]["target"]["name"])
+        actual = []
+        for batch in plan["batches"]:
+            self.assertLessEqual(token_bound(batch["diff"]), 153)
+            actual.extend(r.text for r in parse_changes(batch["diff"])[0])
+        self.assertCountEqual(actual, [r.text for r in parse_changes(diff)[0]])
+
+    def test_oversize_hunk_breaks_before_next_function_if_possible(self):
+        from evoagent.review_planning import ReviewPlan
+
+        body = "def first():\n    return '" + "a"*120 + "'\ndef second():\n    return '" + "b"*120 + "'"
+        plan = ReviewPlan.create(added("code.py", body), 130, [], {})
+        self.assertEqual([(1, 2), (3, 4)], [(r["start"], r["end"]) for b in plan.batches for r in b["ranges"]])
     def test_graph_traverses_both_directions_without_revisiting_cycles(self):
         from evoagent.code_context import DependencyGraph
 
