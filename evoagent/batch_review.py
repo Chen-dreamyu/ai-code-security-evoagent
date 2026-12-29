@@ -14,6 +14,7 @@ from .review_planning import BudgetAllocator, ReviewPlan
 from .runtime import RuntimeBudgetExceeded, RuntimeCancelled
 from .store import utc_now
 from .telemetry import ExecutionLedger
+from .task_memory import TaskMemory
 
 
 ENGINE = "batched-v1"
@@ -278,6 +279,7 @@ class BatchReview:
                     self._save(task_id, "review-v2-overview", guidance)
                 overview["lead_focus"] = guidance["review_focus"]
             index = 0
+            memory = TaskMemory(plan)
             allocator = BudgetAllocator(plan["batches"], done)
             while index < len(plan["batches"]):
                 batch = plan["batches"][index]
@@ -291,6 +293,7 @@ class BatchReview:
                 scope = BatchStore(self.store, task, current, saved)
                 reviewer = self.reviewer_factory(scope, snapshot)
                 configure_client(reviewer, {**overview, "batch_id": current,
+                                           **memory.for_batch(batch, done),
                                            "structural_signals": batch.get("structural_signals", [])})
                 allocation = allocator.allocate(batch, budget - meter["charged_tokens"])
                 reviewer.client.allocation = allocation
@@ -309,6 +312,7 @@ class BatchReview:
                     if not self._split_batch(plan, index):
                         raise
                     overview["text_batches"] = len(plan["batches"])
+                    memory = TaskMemory(plan)
                     allocator = BudgetAllocator(plan["batches"], done)
                     self._save(task_id, PLAN, plan)
                     self.store.transition(task_id, self._event(

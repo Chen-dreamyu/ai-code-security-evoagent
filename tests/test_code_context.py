@@ -12,6 +12,24 @@ def added(path, body, start=1):
 
 
 class CodeContextTests(unittest.TestCase):
+    def test_task_memory_rebuilds_from_completed_linked_batches_only(self):
+        import json
+        from evoagent.review_planning import ReviewPlan
+        from evoagent.task_memory import TaskMemory
+
+        diff = (added("ui.py", "def show(): return total()") + added("z.py", "def other(): return 0")
+                + added("cost.py", "def total(): return 100"))
+        plan = ReviewPlan.create(diff, 100, [], {}).to_dict()
+        first, second, third = plan["batches"]
+        memory = TaskMemory(plan)
+        self.assertEqual({}, memory.for_batch(second, {}))
+        done = {first["id"]: {"findings": [{"path": "ui.py", "line": 1, "title": "units", "evidence": "raw"}]}}
+        view = memory.for_batch(second, done)
+        self.assertIn("units", json.dumps(view))
+        self.assertNotIn("raw", json.dumps(view))
+        self.assertEqual({}, memory.for_batch(third, done))
+        self.assertEqual(view, TaskMemory(json.loads(json.dumps(plan))).for_batch(second, done))
+        self.assertEqual({}, TaskMemory({"batches": [first]}).for_batch(first, done))
     def test_plan_packs_linked_hunks_before_unrelated_code_without_losing_lines(self):
         from evoagent.review_planning import ReviewPlan
         from evoagent.review_batches import parse_changes, token_bound
